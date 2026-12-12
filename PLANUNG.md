@@ -1,6 +1,6 @@
 # PLANUNG — permission-guard
 
-Stand: 04.12.2026
+Stand: 12.12.2026
 
 ## Wozu dieses Dokument
 
@@ -50,10 +50,39 @@ geprüft; erledigte Punkte stehen darunter mit dem Beleg, der sie geschlossen ha
 | P2   | G2-Triage auswerten              | `kind:"shield"` (A) liefert Familien und Positionen; die Sichtung von Hand entfällt, die Auswertung steht aus | S       | G2-Triage       |
 | P2   | G3 lokales Modell im Graubereich | nur annotieren, nie blockieren; setzt die Auswertung der G2-Triage voraus                                     | L       | G2-Triage       |
 | P3   | P1-03 Shell-Pfad                 | `deny` gewinnt im Edit-Pfad, im Shell-Pfad nicht                                                              | M       | roter Fall      |
+| P2   | P1-04 PowerShell-Pfadvariablen   | `$target`/`Join-Path` mit nicht-literalen Teilen bleibt `unpruefbar` und deny; sichere Auflösung für Konstanten, `Join-Path`, `$env`, Schleifenvariablen fehlt | M | roter Fall |
 | P3   | Smoke braucht Warmup             | `smoke-reviewer.mjs` wärmt nicht vor                                                                          | S       | keine           |
 | P3   | MMProj bei Clef-Flash            | nötig oder falsch verdrahtet? (~900 MB); der Betrieb läuft mit Kev-4B, die Frage betrifft nur Clef-Flash      | S       | Auftrag         |
 | P3   | Weg B: Sandbox-ADR               | eigener Entscheidungsauftrag, weniger `ask` bei gleicher Härte                                                | M       | Auftrag         |
 | —    | Suchmuster mit Befehlsnamen      | `Select-String -Pattern 'iex'` wird verweigert; bewusst offen als Grenze des Klassifizierers                  | —       | keine           |
+
+### Plan P1-04: PowerShell-Pfadvariablen sicher auflösen (12.12.2026)
+
+Befund: Ein PDF-Batch mit `$target = Join-Path $source "Markdown"` wurde als
+`unpruefbar: Pfad nicht bestimmbar: $target` abgelehnt. Das ist fail-closed und
+kein direkter Bypass, erzeugt aber Reibung und verleitet zu Workarounds.
+
+Ziel: Pfade aus PowerShell-Variablen nur dann auflösen, wenn alle Bestandteile
+statisch bekannt sind; sonst weiterhin `deny`. Keine Lockerung für beliebige
+Variablen.
+
+Stufen:
+
+1. Konstante Zuweisung `$p = "..."` und `$p = Join-Path "..." "..."` mit
+   literalen Teilen auflösen.
+2. `$env:...` nur aus einer Allowlist (z. B. `$HOME`, `$env:USERPROFILE`,
+   `$env:TEMP`) und nur lesend.
+3. Schleifenvariablen aus `Get-ChildItem -LiteralPath <literal>` auflösen,
+   wenn der Zielpfad aus demselben literalen Wurzelverzeichnis stammt.
+4. Alles andere (Splatting, Funktionsrückgaben, String-Konkatenation mit
+   unbekannten Teilen, `Invoke-Expression`) bleibt `deny`/`ask`.
+5. Tests: roter Fall aus dem PDF-Batch, `Join-Path` mit literalen Teilen,
+   `$env:TEMP`, Schleifenvariable, unbekannte Variable, Splatting, Pfad mit `..`.
+6. Audit: Auflösungsergebnis und Quelle (literal/Variable/env) protokollieren.
+
+Risiko: PowerShell ist dynamisch; die Auflösung bleibt statisch und ersetzt
+keine Sandbox. Der Fix darf nur die Menge der prüfbaren Befehle erhöhen, nicht
+die Grenze senken.
 
 ### Erledigt seit dem 20.11.2026 (fortgeschrieben 04.12.2026)
 
