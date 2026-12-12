@@ -51,6 +51,7 @@ geprüft; erledigte Punkte stehen darunter mit dem Beleg, der sie geschlossen ha
 | P2   | G3 lokales Modell im Graubereich | nur annotieren, nie blockieren; setzt die Auswertung der G2-Triage voraus                                     | L       | G2-Triage       |
 | P3   | P1-03 Shell-Pfad                 | `deny` gewinnt im Edit-Pfad, im Shell-Pfad nicht                                                              | M       | roter Fall      |
 | P2   | P1-04 PowerShell-Pfadvariablen   | `$target`/`Join-Path` mit nicht-literalen Teilen bleibt `unpruefbar` und deny; sichere Auflösung für Konstanten, `Join-Path`, `$env`, Schleifenvariablen fehlt | M | roter Fall |
+| P1   | P1-05 Deny-Limit-Testisolation   | Tests hängen an `PERMISSION_GUARD_DENY_CONSECUTIVE`; Laufzeitwert 10 lässt zwei Tests fehlschlagen | S | keine |
 | P3   | Smoke braucht Warmup             | `smoke-reviewer.mjs` wärmt nicht vor                                                                          | S       | keine           |
 | P3   | MMProj bei Clef-Flash            | nötig oder falsch verdrahtet? (~900 MB); der Betrieb läuft mit Kev-4B, die Frage betrifft nur Clef-Flash      | S       | Auftrag         |
 | P3   | Weg B: Sandbox-ADR               | eigener Entscheidungsauftrag, weniger `ask` bei gleicher Härte                                                | M       | Auftrag         |
@@ -83,6 +84,18 @@ Stufen:
 Risiko: PowerShell ist dynamisch; die Auflösung bleibt statisch und ersetzt
 keine Sandbox. Der Fix darf nur die Menge der prüfbaren Befehle erhöhen, nicht
 die Grenze senken.
+
+### Plan P1-05: Deny-Limit-Tests von der Umgebung isolieren (12.12.2026)
+
+Befund: `node tests/test.mjs` meldet mit `PERMISSION_GUARD_DENY_CONSECUTIVE=10`
+218/220. Die Fälle „dritte Rueckfrage in Folge wird verweigert" und „Deny-Limit
+nennt die Zahl der Rueckfragen" erwarten den Default 3; mit Default 3 laufen
+220/220.
+
+Ziel: Tests dürfen nicht von der Laufzeit-Umgebungsvariable abhängen. Im
+Test-Setup `PERMISSION_GUARD_DENY_CONSECUTIVE` auf den Default setzen oder die
+Tests parametrisieren; die Laufzeitgrenze nicht absenken. Eigene Session im
+permission-guard-Repo.
 
 ### Erledigt seit dem 20.11.2026 (fortgeschrieben 04.12.2026)
 
