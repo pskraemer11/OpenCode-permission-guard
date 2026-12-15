@@ -39,7 +39,7 @@ still holds the old hash.
 
 ## History
 
-`CHANGELOG.md` says *what* changed, file by file; `COMPACTIONS.md` says *why*,
+`CHANGELOG.md` says *what* changed, file by file; `MEMORIES.md` says *why*,
 with state and next step. Both are append-only.
 
 ## Tests — tmp_path workaround (Codex Windows sandbox)

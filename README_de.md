@@ -281,6 +281,6 @@ Entscheidung. Befehlstexte werden nie roh gespeichert, sondern nur als
 | `METHODOLOGY_de.md`                       | Regelwerk im Detail, Entscheidungsmodell, MCP-Urteil, Messverfahren |
 | `PLANUNG.md`                              | Stand, Messreihen, datierte Entscheidungen                          |
 | `CHANGELOG.md`                            | dateiweise Änderungen                                               |
-| `COMPACTIONS.md`                          | warum etwas so entschieden wurde                                    |
+| `MEMORIES.md`                             | warum etwas so entschieden wurde                                    |
 | `docs/adr/0002-reviewer-und-sandbox.md`   | Reviewer und Sandbox im Vergleich                                   |
 | `docs/opencode.permissions.example.jsonc` | Auszug der statischen Regeln, die mit dem Guard zusammenspielen     |

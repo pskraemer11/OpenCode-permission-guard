@@ -275,6 +275,6 @@ are private on POSIX (0700/0600).
 | `METHODOLOGY_de.md`                       | the same in German                                           |
 | `PLANUNG.md`                              | state, measurement series, dated decisions (German)          |
 | `CHANGELOG.md`                            | file-by-file changes (German)                                |
-| `COMPACTIONS.md`                          | why something was decided the way it was (German)            |
+| `MEMORIES.md`                             | why something was decided the way it was (German)            |
 | `docs/adr/0002-reviewer-und-sandbox.md`   | reviewer and sandbox compared (German)                       |
 | `docs/opencode.permissions.example.jsonc` | excerpt of the static rules that interact with the guard     |

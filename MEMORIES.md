@@ -4426,3 +4426,86 @@ Dort bleibt es bei `ask`; ob das reicht, ist eine eigene Frage.
   04.12.2026; ältere „steht aus"-Sätze sind als überholt markiert.
 - Kein neues ADR: Die Entscheidungen A/D und der Umzug sind im bestehenden
   ADR 0002 beziehungsweise in der Compaction belegt.
+
+=============== Compaction 2026-12-15 / 11:51 — Phase 4: Remote-Decider scharf, Kev stillgelegt ================
+## Objective
+- **Current:** Phase 3a/3b (decisions-Backend offline + synthetische
+  Online-Probe/Schatten, Reviewer-Auflagen A1–A3 und Bench-Messkorrekturen)
+  ist in Phase 4 überführt: Guard-Reviewer läuft scharf über den
+  OpenRouter-Decider, lokaler Kev-Reviewer ist stillgelegt.
+- **Completed:** Config-Flip (`shellBackend=decisions`, `mcpBackend=off`,
+  `decisions.enabled=true`), `loadConfig` ehrt jetzt die Backend-Felder der
+  versionierten Config, alle Gates grün, Deploy via `scripts/deploy.ps1`
+  (Hash-Abgleich identisch, ACL ok), Watchdog- und Logon-Aufgaben deaktiviert,
+  Kev-Prozess gestoppt (Port 8080 nach >5 min ohne Listener), Nachweis an der
+  deployed Kopie synthetisch bestanden, VRAM vorher/nachher gemessen.
+
+## Important Details
+- **Decisions:** Nur Shell remote (Kette decider → flash nur bei technischen
+  Fehlern → ask), MCP-Ebene-3 aus, strikte Redaktion (keine Pfade/Inhalte
+  verlassen das Gerät), Key nur als Env-Name `OPENROUTER_API_KEY`. Begründung
+  Phase 3b: Decider traf im Schatten alle Soll-Voten (0 kritische
+  Abweichungen, 0 Zusatz-ask bei sicheren Fällen), Kosten durchgängig 0,
+  Latenz p50 ~190 ms — der lokale Kev ist damit entbehrlich und seine
+  GPU-Belegung (~5,6 GiB Δ in der Messung 15.12.) frei.
+- **Architecture:** Aktive Config ist die Quelle (`src/shell-reviewer.config.json`
+  wird mitdeployt); `shell-reviewer.config.example.json` bleibt bewusst die
+  sichere Vorlage (aus, systemone). `loadConfig` liest `shellBackend`/
+  `mcpBackend` jetzt aus der Datei (Allowlist systemone/chat/decisions/off),
+  Env-Overrides bleiben darüber wirksam.
+- **Bug / Finding:** Beim Watchdog-Stopp traf ein erster weiter Match die
+  eigene Shell (Kommandozeile enthält den Suchstring) — Kev selbst danach
+  gezielt über Listener-PID (llama-server + Kev-4B) gestoppt und verifiziert.
+
+### Active
+- (keine) — Rollback-Pfad unten; Doku ausserhalb des Repos (Opencode-AGENTS,
+  local-llm-runner-Skill) ist vom Guard schreibgeschuetzt und wird vom
+  Nutzer von Hand nachgezogen (exakte Ersetzungen im Phase-4-Bericht).
+
+### Blocked
+- Keine. Watchdog-/Logon-Aufgaben sind deaktiviert (kein manueller
+  Admin-Schritt noetig); der laufende OpenCode-Prozess hat den neuen
+  Plugin-Stand per Dateiwatcher geladen (decisions-Logzeilen vorhanden).
+
+## Next Move
+1. Nach 1–3 Tagen: Kontingentstand und decisions-Logzeilen (nur Metadaten)
+   gegen den Tageszähler halten; bei Erschöpfung greift fail-closed ask.
+2. Doku ausserhalb des Repos nachziehen (siehe Active).
+3. Rollback bei Bedarf: Config auf `systemone`/`local` zurueck (Repo +
+   `deploy.ps1`), Tasks `permission-guard reviewer` und
+   `permission-guard reviewer watchdog` wieder aktivieren, Kev ueber
+   `scripts/start-reviewer.ps1` starten.
+
+## Relevant Files
+- `src/reviewer.js` (decisions-Backend, `loadConfig`-Backend-Felder),
+  `src/index.js` (decisions-Logzeile nur Metadaten),
+  `src/shell-reviewer.config.json` (aktiv), `shell-reviewer.config.example.json` (Vorlage aus)
+- `scripts/deploy.ps1` (unveraendert, Hash-Pin in `src/guard.js` passt),
+  `scripts/watchdog-reviewer.ps1`, `scripts/start-reviewer.ps1`
+- `tests/test.mjs`, `tests/bench-decisions.mjs`, `tests/test-index.mjs`
+  (Fixture-Pins lokal), `tests/bench-model.mjs`, `tests/bench-mcp.mjs`,
+  `tests/smoke-reviewer.mjs`
+
+## Important Context
+- Kein Commit/Push in dieser Sitzung; der Stand ist deployed, nicht versioniert.
+- VRAM-Messung 15.12.2026: direkt vor Kev-Stopp 6443 MiB used, nach
+  Wartezeit 845 MiB used (Δ ≈ 5,6 GiB; die Behauptung „6,9 GiB“ ist damit
+  nicht belegt, parallele GPU-Nutzung waehrend der Messungen moeglich).
+- Kein neues ADR: Die Phase-4-Entscheidung ist hier und in `CHANGELOG.md`
+  belegt; ein ADR waere erst bei einer spaeteren Revision (z. B. Rueckkehr
+  zu lokal oder Modellwechsel) sinnvoll.
+
+=============== Compaction 2026-12-15 / 11:51 — Korrektur zum Phase-4-Block (Rollback-Wert) ================
+## Objective
+- **Current:** Korrektur eines Begriffs aus dem Phase-4-Block oben; keine
+  Verhaltensänderung.
+
+## Important Details
+- **Correction:** Der Rollback-Wert in `shellBackend`/`mcpBackend` heisst
+  `systemone` — `local` ist kein Allowlist-Wert und wuerde per
+  Backend-Validierung auf `off` fallen. „local“ war oben nur die
+  Umschreibung des lokalen Backends (Kev via systemone), kein Literal.
+
+## Relevant Files
+- `src/shell-reviewer.config.json`, `src/reviewer.js` (`loadConfig`-
+  Backend-Allowlist systemone|chat|decisions|off), `CHANGELOG.md`
