@@ -8,6 +8,58 @@ Alle wichtigen Änderungen an diesem Projekt. Format nach
 
 ### Hinzugefügt
 
+- **Doku-Abschluss 16.12.2026:** `README.md`/`README_de.md` (Operation auf
+  Zwei-Modi-Stand: `decisions`-Produktiv-Default, lokale Backends optional),
+  `METHODOLOGY.md`/`METHODOLOGY_de.md` (datiertes Update nach der
+  Kev-Evaluation), `docs/adr/0004-openrouter-decider-statt-kev.md` (neu),
+  `PLANUNG.md` (Sessionabschluss 2026-12-16), `MEMORIES.md` (Sessionblock).
+- **Phase 3a: Remote-Entscheider hinter strikter Redaktion (14.12.2026, nicht
+  scharf geschaltet, nicht deployed):** Neuer Shell-Backend-Typ `decisions`
+  in `src/reviewer.js` gegen den festen Endpunkt der OpenRouter Decisions
+  API, nur für die zwei `:free`-Modelle `pplx-decider-v1.3:free` und
+  `pplx-decider-flash-v1.3:free`. Standardmäßig aus; Aktivierung braucht
+  `shellBackend: "decisions"` plus `decisions.enabled: true` und den
+  Schlüssel nur als Umgebungsvariablenname. Versandt wird ausschließlich
+  redigierte Struktur (Verb, Schalternamen, Pfad-Rollen
+  PROJECT/TEMP/PROTECTED/OUTSIDE) aus einer Allowlist - nie Befehlstext,
+  Pfade, Literale oder URLs; nicht klassifizierbare Segmente bleiben lokal
+  bei `ask` ohne Aufruf. Fehlerkette mit einer gemeinsamen Deadline,
+  höchstens einem Flash-Versuch (nur technisch/modellspezifisch, nie als
+  Zweitvotum) und strikter Antwort-Typprüfung. MCP bleibt lokal
+  (`off`/`decisions`/unbekannt = `ask` ohne Aufruf); lokaler Start und
+  Warmup laufen nur, wenn ein lokales Backend sie braucht. Config-Blöcke in
+  `src/shell-reviewer.config.json` und `shell-reviewer.config.example.json`,
+  Offline-Fälle in `tests/test.mjs`, synthetischer Schatten-Treiber
+  `tests/bench-decisions.mjs`. Der produktive Guard bleibt unverändert der
+  lokale Kev; Scharfschaltung ist Phase 4. Nachträge aus dem Re-Review
+  (Freigabe mit Auflagen, weiterhin nicht scharf geschaltet und ohne
+  Online-Nachweis): Wrapper-/Zuweisungs-Präfixe (`env`, `exec`,
+  `VAR=value`, führendes `&`) werden nicht mehr still abgestreift, sondern
+  machen das Segment unklassifizierbar; die Choice-Konsistenzgrenze trägt
+  ein Float-Epsilon; `Add-Content` ist als PS-Verb klassifiziert
+  (übrige `Add-*` bleiben unklassifizierbar). Der Standardname der
+  Key-Variablen wurde auf `OPENROUTER_API_KEY` umgestellt (Nutzerentscheid;
+  kein Online-Lauf damit belegt). Phase 4 (15.12.2026): scharf geschaltet
+  (`shellBackend: decisions`, `mcpBackend: off`, `decisions.enabled: true`),
+  deployed via `scripts/deploy.ps1`, lokaler Kev-Reviewer und Watchdog
+  stillgelegt/deaktiviert; Nachweis an der deployed Kopie synthetisch
+  bestanden (allow/ask, Kosten 0). Rollback über `systemone`/`local` in der
+  Config plus Neustart von Kev/Watchdog (Details im COMPACTIONS-Eintrag;
+  Rollback-Wert ist `systemone`, nicht „local“). Paid-Backup-Kette
+  (15.12.2026): free-decider → free-flash → paid `pplx-decider-v1.2` →
+  paid `liquid/d1.2` → ask, Paid nur nach technischer Erschöpfung der
+  Free-Kette, Deckel 0,001 USD/Call, alle Positionen fest `/api/v1/decisions`.
+  Korrekturen Runde 3: Paid-Kosten strikt 0 ≤ cost ≤ Deckel (negative Kosten
+  sind Fehler), `SECURITY.md`-Datenfluss auf den Remote-Decisions-Pfad
+  korrigiert. Klarstellung: Der 0,001-Wert ist eine nachträgliche
+  Akzeptanzgrenze (Urteile darüber werden verworfen; Kosten entstehen mit
+  dem Call) — wirksame Ausgabenbremse ist das Key-Limit des Betreibers.
+  Monitoring-Ausbau: decisions-Logzeile mit `kind`/`attempts`/`paid`/`cost`,
+  `src/stats.mjs` mit decisions-Aggregaten je Modell, Vergleichsdatei
+  `docs/decider-vergleich-2026-12.md`. Zählregel korrigiert: `attempts`
+  zählt erst ab echtem fetch-Aufruf, verworfene Paid-Kosten zählen in
+  `costTotal` mit, kaputte decisions-Zeilen laufen in stats als
+  `brokenDecisions` statt als Entscheidungen.
 - **Session-Umzugsbackup lokal archiviert (04.12.2026):** Das Backup des
   Umzugs vom alten Pfad `AI+IDE-Hints/tools/permission-guard` nach
   `permission-guard` enthält 122 Sitzungsdatensätze und Nachrichtenzahlen,

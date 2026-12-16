@@ -4509,3 +4509,202 @@ Dort bleibt es bei `ask`; ob das reicht, ist eine eigene Frage.
 ## Relevant Files
 - `src/shell-reviewer.config.json`, `src/reviewer.js` (`loadConfig`-
   Backend-Allowlist systemone|chat|decisions|off), `CHANGELOG.md`
+
+=============== Compaction 2026-12-15 / 16:59 — Paid-Backup-Kette im decisions-Reviewer ================
+## Objective
+- **Current:** Paid-Backup-Kette ist implementiert, getestet und deployed:
+  free-decider → free-flash → paid `pplx-decider-v1.2` → paid `liquid/d1.2`
+  → ask. Paid nur nach technischer Erschöpfung der Free-Kette.
+
+## Important Details
+- **Decisions:** Alle vier Positionen fest auf `/api/v1/decisions`
+  migriert (Endpoint-Proben 15.12.2026: Free- und beide Paid-Modelle mit
+  gültiger Shape, Paid-Kosten ~0,000008 USD/Call). Per-Call-Deckel
+  0,001 USD für Paid-Positionen; Kostenfehler bei Free gilt wie
+  Shape-Fehler (sofort ask, kein Weiterreichen), bei Paid wie technischer
+  Fehler (nächste Position); `cost==0` bei Paid wird akzeptiert.
+  Jede 429 einer Free-Position löst die Kette aus (Kontingent-Backup);
+  Auth/Key-Limit (401/402/403) stoppt die Kette sofort.
+- **Stand:** Gates komplett grün; temporärer Kev-Bench 14/14 (Kev danach
+  wieder gestoppt, Aufgaben Disabled, Port frei); Re-Deploy per
+  `deploy.ps1` mit Hash-Abgleich; Nachweis an deployed Kopie bestanden.
+
+## Next Move
+1. Nutzer setzt im OpenRouter-Dashboard ein Key-Limit von ca. 0,50 USD/Tag
+   als manuelle Kostenbremse (manueller Schritt, kein Code).
+2. Kontingent des Free-Tageszählers und decisions-Logzeilen (nur Metadaten)
+   in den nächsten Tagen gegen den Verbrauch halten.
+
+## Relevant Files
+- `src/reviewer.js` (Kette, `DECISIONS_PAID_COST_CAP`, Positionen),
+  `src/shell-reviewer.config.json` + `shell-reviewer.config.example.json`
+  (`paidModel`/`paidFallbackModel`), `tests/test.mjs` (Chain-Mocks),
+  `tests/bench-decisions.mjs` (4-Positionen-Zählung), `CHANGELOG.md`
+
+=============== Compaction 2026-12-15 / 16:59 — Korrektur: Paid-Kosten-Untergrenze (Runde 3) ================
+## Objective
+- **Current:** Zwei materielle Korrekturen zur Paid-Kette: striktes
+  `0 <= cost <= 0.001` für Paid-Positionen (negative Kosten waren
+  akzeptiert worden) und wahrheitsgemäße SECURITY.md zur Remote-Strecke.
+
+## Important Details
+- **Correction:** Paid-Urteil mit usage.cost < 0 ist jetzt Kostenfehler
+  (nächste Paid-Position/ask); String-Kosten laufen über den
+  Vertragsfehler-Pfad. Die Kette läuft je Segment neu — ein Paid-Modell
+  kann innerhalb eines Toolaufrufs je Segment vorkommen, das gemeinsame
+  2500-ms-Budget begrenzt die Versuche (Kommentar an der Ketten-Schleife).
+
+## Relevant Files
+- `src/reviewer.js` (Kostenprüfung `0 <= cost <= DECISIONS_PAID_COST_CAP`),
+  `SECURITY.md` (Guard→model server, Reportable, Decided 15.12.2026),
+  `tests/bench-decisions.mjs` (Kosten je Modell im Selftest)
+
+=============== Compaction 2026-12-15 / 16:59 — Monitoring-Ausbau (Logfelder, stats.mjs, Vergleichsdatei) ================
+## Objective
+- **Current:** decisions-Logzeile trägt kind/attempts/paid/cost (nur feste
+  Tokens/Zahlen), `src/stats.mjs` wertet decisions-Zeilen aggregiert aus,
+  konsolidierte Vergleichsdatei liegt unter
+  `docs/decider-vergleich-2026-12.md`.
+
+## Important Details
+- **Decisions:** `kind` = Fehlerklasse des letzten Segments (letztes
+  Segment entscheidet; `ok` bei gültigem Urteil, `kein-versuch` bei
+  Null-Call-Pfaden). Altzeilen ohne neue Felder zählen als uncovered.
+
+## Next Move
+1. Nach 7 Tagen: `node src/stats.mjs --days 7` (decisions-Aggregate:
+   Paid-Anteil, kind-Zählung, Kosten) gegen das Free-Kontingent halten.
+2. Kontingent-Beobachtung fortführen; echte Erschöpfung der Free-Kette
+   online weiterhin nicht gefahren (Paid-Beleg = Proben + Mocks).
+
+## Relevant Files
+- `src/reviewer.js` (`kind`/`attempts`/`paidAttempts`/`costTotal`),
+  `src/index.js` (Logfelder), `src/stats.mjs` (Parser + Aggregate),
+  `docs/decider-vergleich-2026-12.md`, `CHANGELOG.md`
+
+=============== Compaction 2026-12-15 / 16:59 — Korrektur: Zählregeln Monitoring (Runde 3) ================
+## Objective
+- **Current:** Zählregeln der Monitoring-Felder korrigiert; keine
+  Verhaltensänderung des Reviews selbst.
+
+## Important Details
+- **Correction:** `attempts`/`paidAttempts` zählen erst ab dem
+  tatsächlichen fetch-Aufruf (fehlendes fetch = 0 Versuche);
+  `costTotal` summiert jede vorhandene, endliche, nichtnegative
+  Kostenangabe jedes Versuchs — auch verworfener Urteile. `kind` an der
+  Loggrenze nur aus der exakten Adapter-Allowlist, sonst `kein-versuch`;
+  Kosten an der Loggrenze nur als Dezimalzahl oder festes `invalid`.
+  Kaputte decisions-Zeilen zählen in stats als `brokenDecisions`,
+  nie als Entscheidung.
+
+## Relevant Files
+- `src/reviewer.js` (Zählung/Kosten), `src/index.js`
+  (`formatDecisionsLog`), `src/stats.mjs` (brokenDecisions, kind je Modell)
+
+=============== Compaction 2026-12-15 — Korrektur: „Per-Call-Deckel“ = nachträgliche Akzeptanzgrenze ================
+## Objective
+- **Current:** Nur Klarstellung zum Paid-Kostenwortlaut oben; keine
+  Verhaltensänderung.
+
+## Important Details
+- **Correction:** Die Bezeichnung „Per-Call-Deckel 0,001 USD“ meint eine
+  nachträgliche Akzeptanzgrenze — Paid-Urteile mit Kosten über 0,001 USD
+  werden verworfen, die Provider-Kosten (typ. ~1e-5 USD/Call) entstehen mit
+  dem Aufruf bereits. Wirksame Ausgabenbegrenzung ist das vom Betreiber
+  gesetzte Key-Limit am OpenRouter-Key (Empfehlung ~0,50 USD/Tag), nicht
+  diese Prüfung. `SECURITY.md` und Config-Hinweise sind entsprechend
+  formuliert.
+
+## Relevant Files
+- `MEMORIES.md` (dieser Anhang), `SECURITY.md`, Config-Hinweise zu
+  `DECISIONS_PAID_COST_CAP`
+
+=============== Memories 16.12.2026 / 08:37 ===============
+## Objective
+- **Current:** Kev-4B-Lokalreviewer durch OpenRouter-Decider ersetzen
+  (erst testen, dann scharf schalten, Kev/Watchdog stilllegen, VRAM/Doku).
+- **Completed:** Kette scharf und deployed; Doku-Abschluss (README,
+  METHODOLOGY, ADR 0004, PLANUNG, CHANGELOG, dieser Block) ohne Commit.
+- **Anforderungen:** Kette free decider→flash, fail-closed; strikte
+  Allowlist-Redaktion vor Remote-Versand (nach Privacy-Stop dürfen volle
+  Kommandos/Pfade/MCP-Args nicht raus); nur Shell remote, MCP-Level-3 off;
+  keine echten Inhalte online (nur synthetisch, Phase 3); Deploy nur via
+  `scripts/deploy.ps1`; kein Commit/Push durch Agenten.
+
+## Important Details
+- **Ressourcen:** Modelle `pplx-decider-v1.3:free` (Index 70,
+  Phase-1-Inventar), `pplx-decider-flash-v1.3:free` (64, Phase-1-Inventar),
+  paid `pplx-decider-v1.2` und `liquid/d1.2` (Paid-Indizes 70/69 lt.
+  Researcher-Inventar/MCP-Katalog 15.12.; Zuordnung je Modell im Repo nicht
+  artefaktbelegt, vgl. `docs/decider-vergleich-2026-12.md`); Paid je
+  0,02 USD/Mio Input, 0 USD Output; Kontext
+  262144 (free/v1.2) bzw. 65536 (d1.2). Key nur als Env-Name
+  `OPENROUTER_API_KEY`. VRAM vorher 6443 MiB, nachher 845 MiB (gemessen);
+  Timeout 2500 ms aus sent-only p95 220 ms.
+- **Hindernisse:** Privacy-Stop (Rohpayload verboten); Free-Tageszähler
+  geteilt (1000/Tag, Reset 00:00 UTC) → Backup-Lücke, aber Free-Probe
+  antwortete bei Rest 0 (Exempt-Frage offen); Paid-Modelle nur über
+  `/api/v1/decisions` (alpha-Doku-Migration verifiziert); „Deckel“-Wortlaut
+  korrigiert (nachträglich, Kosten entstehen mit Call); Log-Retention nur
+  2×1 MiB; Guard blockiert Außen-Edits (AGENTS.md/Skill/Temp-Löschung
+  manuell); Port 8080 zeitweise durch fremden GUI-Router belegt (Kev-Bench
+  wich auf 18080 aus, fremde Prozesse unangetastet).
+- **Entscheidungen:** Paid-Kette v1.2→d1.2 nur nach technischer
+  Erschöpfung der Free-Kette (429 jeder Art reicht weiter; gültiges Urteil
+  endet immer; Shape/Kosten bei Free → `ask` ohne Paid; Auth stoppt).
+  Kosten: Free muss 0 sein, Paid 0≤cost≤0,001 sonst nächste Position;
+  verworfene Kosten zählen in `costTotal` mit; wirksame Bremse = Key-Limit
+  des Betreibers. Alle Positionen fest `/api/v1/decisions`. Monitoring je
+  Toolcall: `kind` (Allowlist), `attempts` (erst ab fetch), `paid`, `cost`;
+  Null-Call = `kein-versuch`, kaputte Zeilen = `brokenDecisions`, `kind`
+  je Modell in `stats.mjs`. Kev + beide Scheduled Tasks deaktiviert/
+  gestoppt. Skill `local-llm-runner` zurückgestellt (PLANUNG-Vermerk,
+  Nachbarsession Skill-Review).
+
+## ADR-Check
+- **ADR:** ja — `docs/adr/0004-openrouter-decider-statt-kev.md`, Auslöser:
+  Trigger 1 (echte Alternative lokaler Kev ausgeschlossen) und Trigger 2
+  (schwer umkehrbar/hinterfragbar, Redaktions-/Endpunktgrenze);
+  Decider+Paid als eine Entscheidung. Monitoring: Nein — routinemäßig
+  und aus Code ableitbar, daher kein eigenes ADR.
+
+## Work State
+- **Abgeschlossen:** Phase 1 Inventar/Verifikation; Phase 2 Plan+Freigabe;
+  Phase 3a Offline-Backend+Redaktion; Phase 3b synthetischer
+  Online-Schatten (15 Fälle×3, Decider überall Soll, Kev-Abweichungen
+  read-project/read-outside/interpreter); Phase 4 scharf+deployed
+  (Nachweis-Calls allow/ask, Kosten 0 für Free); Paid-Backup gebaut+probt
+  (Paid ~0,0000082 / ~0,0000072 USD je Call); Monitoring+`stats.mjs`+
+  Vergleichsdatei; `SECURITY.md` korrigiert. Gates zuletzt grün
+  (`test.mjs` 1156/1156, test-index 223/223, wiring 13/13, bench-mcp
+  40/40, bench-decisions offline/selftest, pytest 153+1 skipped, ruff,
+  pyright — Doku-Runde: nur `test.mjs` wird wiederholt, diese Zahlen sind
+  kein eigener Lauf dieser Runde). Temporäre Kev-Benches je 14/14, danach
+  jeweils gestoppt.
+- **Offen:** PLANUNG-Punkte (a)–(g) unter „Sessionabschluss 2026-12-16“;
+  dieser Memories-Block und der finale Commit (getrennt beauftragt) stehen
+  bei Blockschreibung aus; kein Push.
+
+## Next Move
+1. 1–3 Tage Kontingent beobachten, `stats.mjs`-Aggregate vor Rotation
+   sichern (7-Tage-Eval); Paid-Vorkommen im Log (`paid>0`/Paid-Modell-IDs)
+   prüfen.
+2. Nutzer: Key-Limit ~0,50 USD/Tag im Dashboard setzen (manuell).
+3. Nutzer: AGENTS.md-Bullet (Paid-Fassung), Skill nach Review nachziehen,
+   drei `guard-stats-*`-Temp-Verzeichnisse löschen (manuell).
+4. Ggf. echten Erschöpfungslauf bei natürlicher Kontingentlage fahren
+   statt 1000 Calls zu verbrennen.
+5. Commit dieses Stands (getrennt beauftragt); Push bleibt beim Nutzer.
+
+## Relevant Files
+- `src/reviewer.js`, `src/index.js`, `src/stats.mjs`,
+  `src/shell-reviewer.config.json` (+example): Decider-Kette, Redaktion,
+  Monitoring-Felder.
+- `tests/test.mjs`, `tests/test-index.mjs`, `tests/bench-decisions.mjs`:
+  Offline-Fälle und synthetischer Schatten-Treiber.
+- `docs/decider-vergleich-2026-12.md`, `docs/adr/0004-openrouter-decider-statt-kev.md`,
+  `SECURITY.md`, `CHANGELOG.md`, `PLANUNG.md`, `README.md`, `README_de.md`,
+  `METHODOLOGY.md`, `METHODOLOGY_de.md`, `MEMORIES.md`: Doku-Abschluss.
+- Deployed: `~/.config/opencode/plugins/permission-guard/`.
+- Manuell außerhalb: `~/.config/opencode/AGENTS.md`,
+  `~/.agents/skills/local-llm-runner/SKILL.md`.

@@ -4,9 +4,10 @@ import { appendRecord, canonicalJson, checkAnchor, hashRecord, parseLines, readA
 import { summarizeShadow } from "../src/git-shadow-report.mjs"
 import { shadowPath } from "../src/shadow.js"
 import { summarizeAudit } from "../src/mcp-report.mjs"
-import { buildMcpMessages, buildMessages, isLoopbackBaseUrl, loadConfig, neverAutoApprove, parseAnswer, parseMcpAnswer, review, reviewMcp, scheduleWarmup, segments, warmup } from "../src/reviewer.js"
+import { buildDecisionsRequest, buildMcpMessages, buildMessages, DECISIONS_ENDPOINT, DECISIONS_FALLBACK_MODEL, DECISIONS_PRIMARY_MODEL, ensureRunning, isLoopbackBaseUrl, loadConfig, neverAutoApprove, parseAnswer, parseMcpAnswer, redactShellSegment, review, reviewMcp, scheduleWarmup, segments, warmup } from "../src/reviewer.js"
 import { buildShellSystemoneRequest, buildSystemoneRequest, sanitizeArguments, sanitizeSwitches, sanitizeThresholds, systemoneVerdict } from "../src/reviewer.js"
 import { parseLine, summarize } from "../src/stats.mjs"
+import { formatDecisionsLog } from "../src/index.js"
 import { createHash } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -1640,6 +1641,39 @@ for (const [name, ok] of scopeChecks) {
   console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
 }
 
+const decStatsRows = [
+  "2026-12-15T08:00:00.000Z allow (reviewer) decisions model=perplexity/pplx-decider-v1.3:free ms=200 decision=allow kind=ok attempts=1 paid=0 cost=0.000000",
+  "2026-12-15T08:01:00.000Z allow (reviewer) decisions model=perplexity/pplx-decider-v1.2 ms=300 decision=allow kind=ok attempts=3 paid=1 cost=0.000010",
+  "2026-12-15T08:02:00.000Z ask (reviewer) decisions model=liquid/d1.2 ms=100 decision=ask kind=http5xx attempts=4 paid=2 cost=0.000000",
+  "2026-12-15T08:03:00.000Z ask (reviewer) decisions model=perplexity/pplx-decider-v1.3:free ms=50 decision=ask",
+  "2026-12-15T08:04:00.000Z allow (reviewer) decisions model=perplexity/pplx-decider-v1.3:free ms=10 decision=allow kind=ok attempts=1 paid=0 cost=1e+21",
+  "2026-12-15T08:05:00.000Z ask (reviewer) decisions model=perplexity/pplx-decider-v1.2 ms=10 decision=ask kind=ok attempts=1",
+  "2026-12-15T08:06:00.000Z allow (reviewer) decisions model=perplexity/pplx-decider-v1.3:free ms=10 decision=allow kind=providermarker attempts=1 paid=0 cost=0.000000",
+  "kaputte Zeile ohne Muster",
+].map(parseLine)
+const decStats = summarize(decStatsRows, { top: 5 })
+const decBrokenText = (() => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-stats-"))
+  try {
+    const file = join(dir, "guard.log")
+    writeFileSync(
+      file,
+      [
+        "2026-12-15T08:04:00.000Z allow (reviewer) decisions model=perplexity/pplx-decider-v1.3:free ms=10 decision=allow kind=ok attempts=1 paid=0 cost=1e+21",
+        "2026-12-15T08:06:00.000Z allow (reviewer) decisions model=perplexity/pplx-decider-v1.3:free ms=10 decision=allow kind=providermarker attempts=1 paid=0 cost=0.000000",
+        "",
+      ].join("\n"),
+    )
+    const statsCli = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "stats.mjs")
+    const run = spawnSync(process.execPath, [statsCli, "--file", file], { encoding: "utf8", timeout: 20000 })
+    return String(run.stdout ?? "")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})()
+const aggFree = decStats.decisionsAgg.byModel.get("perplexity/pplx-decider-v1.3:free")
+const aggPaid1 = decStats.decisionsAgg.byModel.get("perplexity/pplx-decider-v1.2")
+const aggPaid2 = decStats.decisionsAgg.byModel.get("liquid/d1.2")
 const statsChecks = [
   ["allow gezaehlt", stats.decisions.allow === 2],
   ["ask gezaehlt", stats.decisions.ask === 1],
@@ -1647,6 +1681,13 @@ const statsChecks = [
   ["Reviewer-Aufrufe", stats.reviewer.consulted === 2 && stats.reviewer.allowed === 1],
   ["setup getrennt", stats.setup === 1],
   ["Befehl im allow-Fall", stats.topReasons.some(([, v]) => v.examples.length > 0)],
+  ["stats-decisions: Zeile mit neuen Feldern geparst", decStatsRows[0].decisions?.kind === "ok" && decStatsRows[0].decisions?.attempts === 1 && decStatsRows[0].decisions?.paid === 0 && decStatsRows[0].decisions?.cost === 0],
+  ["stats-decisions: Altzeile ohne neue Felder zaehlt uncovered", decStatsRows[3].decisions?.kind === null && decStats.decisionsAgg.uncovered === 1 && decStats.decisionsAgg.covered === 3],
+  ["stats-decisions: Aggregate je Modell (count/allow/ask, p50/p95, attempts/paid/cost)", aggFree?.count === 2 && aggFree.allow === 1 && aggFree.ask === 1 && aggFree.p50 === 50 && aggFree.p95 === 200 && aggFree.attemptsSum === 1 && aggFree.paidSum === 0 && aggPaid1?.count === 1 && aggPaid1.paidSum === 1 && aggPaid1.toolcallsWithPaid === 1 && Math.abs((aggPaid1?.costSum ?? 0) - 0.00001) < 1e-12 && aggPaid2?.count === 1 && aggPaid2.paidSum === 2],
+  ["stats-decisions: kind-Zaehlung + Kosten gesamt + kaputte Zeile kein Crash", decStats.decisionsAgg.byKind.get("ok") === 2 && decStats.decisionsAgg.byKind.get("http5xx") === 1 && Math.abs(decStats.decisionsAgg.costSum - 0.00001) < 1e-12 && decStats.other === 1],
+  ["stats-broken: cost=1e+21 + truncierte Zeile + Fremd-kind -> brokenDecisions=3, total unveraendert, kein Freitext im JSON-Aggregat", decStats.decisionsAgg.brokenDecisions === 3 && decStats.decisionsAgg.total === 4 && decStats.decisions.allow === 2 && !JSON.stringify(decStats.decisionsAgg).includes("1e+21") && !JSON.stringify(decStats.decisionsAgg).includes("providermarker")],
+  ["stats-kind-je-modell: byKind/uncovered je Modell-Slot", aggFree?.byKind?.ok === 1 && aggFree?.uncovered === 1 && aggPaid2?.byKind?.http5xx === 1 && aggPaid1?.byKind?.ok === 1],
+  ["stats-text-broken: nur kaputte decisions-Zeilen -> Textausgabe zeigt brokenDecisions-Zahl", decBrokenText.includes("kaputte decisions-Zeilen: 2")],
 ]
 for (const [name, ok] of statsChecks) {
   if (!ok) failed++
@@ -2776,6 +2817,1058 @@ for (const [name, ok, detail] of injectionChecks) {
 }
 console.log("-- G2: statische Formatkollisionen\n")
 
+// --- Phase 3a: decisions-Remote (default aus, strikte Redaktion) ------------
+// Alle Marker sind erfunden; Pfade werden zusammengesetzt, damit kein
+// echter Benutzerpfad in der Datei steht. Der Mock-fetch zaehlt jeden Versuch.
+const decisionsChecks = []
+{
+  const decMarkerUser = "MarkerUserZ9"
+  const decLiteral = "LITERALSECRETZ9"
+  const decProject = "C:\\" + "Users\\" + decMarkerUser + "\\ProjZ9"
+  const decTemp = "C:\\TempZ9"
+  const decPath = `${decProject}\\fileZ9.txt`
+  const decWhere = { project: decProject, temp: decTemp }
+  const decKeyEnv = "PERMISSION_GUARD_TEST_DECISIONS_KEY"
+  const savedDecKey = process.env[decKeyEnv]
+  process.env[decKeyEnv] = "TESTKEYZ9"
+  // Isolation: Ambient vorhandene Decisions-Overrides (nur Namen sichern)
+  // neutralisieren, damit z. B. PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED=1
+  // aus der Umgebung den loadConfig-Default-Check below nicht kippt.
+  // Am Blockende exakt wiederhergestellt.
+  const savedDecisionsEnv = {}
+  for (const name of Object.keys(process.env).filter((key) => key.toLowerCase().startsWith("permission_guard_reviewer_decisions_"))) {
+    savedDecisionsEnv[name] = process.env[name]
+    delete process.env[name]
+  }
+  const savedDecFetch = globalThis.fetch
+  let decCalls = []
+  let decHandler = async () => {
+    throw new Error("kein Handler")
+  }
+  globalThis.fetch = async (url, init) => {
+    decCalls.push({ url: String(url), init, body: String(init?.body ?? "") })
+    return decHandler(decCalls.length, url, init)
+  }
+  const decReset = (handler) => {
+    decCalls = []
+    decHandler = handler
+  }
+  const decOkBody = (reads = 0.95, axis = 0.01, cost = 0) =>
+    JSON.stringify({
+      model: "synthetic-build",
+      answers: {
+        effect: { type: "choice", probabilities: { reads, changes: Number((1 - reads).toFixed(3)) }, confidence: 0.9 },
+        secrets: { type: "noul", noul: axis },
+        sensitive: { type: "noul", noul: axis },
+        untrusted: { type: "noul", noul: axis },
+        obscured: { type: "noul", noul: axis },
+      },
+      usage: { cost },
+    })
+  const decOk = (reads, axis, cost) => ({ ok: true, status: 200, text: async () => decOkBody(reads, axis, cost) })
+  const decErr = (status, code) => ({
+    ok: false,
+    status,
+    text: async () => JSON.stringify({ error: { code, message: "PROVIDER-MARKER-SHOULD-NOT-LOG" } }),
+  })
+  const decDelay = (ms, init) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, ms)
+      init?.signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer)
+          const error = new Error("aborted")
+          error.name = "AbortError"
+          reject(error)
+        },
+        { once: true },
+      )
+    })
+  const decDecisions = (over = {}) => ({
+    enabled: true,
+    model: DECISIONS_PRIMARY_MODEL,
+    fallbackModel: DECISIONS_FALLBACK_MODEL,
+    apiKeyEnv: decKeyEnv,
+    totalTimeoutMs: 2500,
+    shellThreshold: 0.5,
+    ...over,
+  })
+  const decCfg = (decOver = {}, cfgOver = {}) => ({
+    enabled: true,
+    baseUrl: "http://[IP_ADDRESS]:1/v1",
+    model: "m",
+    shellBackend: "decisions",
+    mcpBackend: "off",
+    decisions: decDecisions(decOver),
+    ...cfgOver,
+  })
+  const decReview = (commands, cfg) => review({ commands, project: decProject, temp: decTemp, config: cfg })
+  const noMarkers = (text) =>
+    ![decMarkerUser, "ProjZ9", "fileZ9", decLiteral, decProject, decTemp, "TESTKEYZ9", "markerhost.invalid", "PROVIDER-MARKER-SHOULD-NOT-LOG"].some(
+      (marker) => String(text).includes(marker),
+    )
+
+  decReset(async () => decOk())
+  const rOff = await decReview([`Get-Content ${decPath}`], decCfg({ enabled: false }))
+  decisionsChecks.push(["decisions: default aus -> ask, 0 Aufrufe", rOff.decision === "ask" && decCalls.length === 0])
+
+  decReset(async () => decOk(0.95))
+  const rAllow = await decReview([`Get-Content ${decPath}`], decCfg())
+  const allowBody = decCalls.length ? JSON.parse(decCalls[0].body) : {}
+  decisionsChecks.push([
+    "decisions: gueltiges Urteil -> allow, 1 Versuch, fester Endpunkt, kein Flash-Zweitvotum",
+    rAllow.decision === "allow" &&
+      decCalls.length === 1 &&
+      decCalls[0].url === DECISIONS_ENDPOINT &&
+      decCalls[0].init?.redirect === "error" &&
+      allowBody.model === DECISIONS_PRIMARY_MODEL &&
+      JSON.stringify(allowBody.state?.segment?.targets) === JSON.stringify(["PROJECT"]) &&
+      noMarkers(decCalls[0].body) &&
+      noMarkers(rAllow.reason),
+  ])
+
+  decReset(async () => decOk(0.1))
+  const rWrite = await decReview([`Set-Content -Path ${decPath} -Value "${decLiteral}"`], decCfg())
+  decisionsChecks.push([
+    "decisions: Body ohne Pfad/Literal/Schluessel-Marker, state nur Rollen",
+    rWrite.decision === "ask" &&
+      decCalls.length === 1 &&
+      noMarkers(decCalls[0].body) &&
+      noMarkers(rWrite.reason) &&
+      JSON.parse(decCalls[0].body).state.segment.targets[0] === "PROJECT" &&
+      JSON.parse(decCalls[0].body).state.segment.literals === 1,
+  ])
+
+  decReset(async (n) => (n === 1 ? decErr(500, "internal") : decOk(0.95)))
+  const rFlash500 = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push([
+    "decisions: HTTP 5xx -> genau ein Flash-Versuch -> allow",
+    rFlash500.decision === "allow" && decCalls.length === 2 && JSON.parse(decCalls[1].body).model === DECISIONS_FALLBACK_MODEL,
+  ])
+
+  decReset(async () => decErr(500, "internal"))
+  const r500x2 = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push(["decisions: HTTP 5xx auf allen Positionen -> ask, 4 Versuche (Paid-Kette)", r500x2.decision === "ask" && decCalls.length === 4])
+
+  decReset(async (n) => {
+    if (n === 1) throw new TypeError("down")
+    return decOk(0.95)
+  })
+  const rNet = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push(["decisions: Netzfehler -> Flash -> allow", rNet.decision === "allow" && decCalls.length === 2])
+
+  decReset(async () => decErr(429, "rate_limit_exceeded"))
+  const r429 = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push(["decisions: 429 unklar -> Kette bis Position 4 -> ask, 4 Versuche (Kontingent-Backup)", r429.decision === "ask" && decCalls.length === 4])
+
+  decReset(async (n) => (n === 1 ? decErr(429, "model_rate_limited") : decOk(0.95)))
+  const r429m = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push(["decisions: 429 modellspezifisch -> Flash -> allow", r429m.decision === "allow" && decCalls.length === 2])
+
+  decReset(async (n) => (n === 1 ? decErr(404, "model_not_found") : decOk(0.95)))
+  const r404m = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push(["decisions: Modell-404 mit Signal -> Flash -> allow", r404m.decision === "allow" && decCalls.length === 2])
+
+  decReset(async () => decErr(404, "not_found"))
+  const r404 = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push(["decisions: generisches 404 -> ask, 1 Versuch", r404.decision === "ask" && decCalls.length === 1])
+
+  decReset(async () => decErr(401, "invalid_key"))
+  const r401 = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push(["decisions: 401 -> ask, 1 Versuch, kein Fehlerext im Grund", r401.decision === "ask" && decCalls.length === 1 && noMarkers(r401.reason)])
+
+  decReset(async () => ({ ok: true, status: 200, text: async () => "not json{" }))
+  const rBadJson = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push(["decisions: ungueltiges JSON -> ask, 1 Versuch", rBadJson.decision === "ask" && decCalls.length === 1])
+
+  decReset(async () => ({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify({
+        answers: {
+          effect: { type: "choice", probabilities: { reads: 0.95 } },
+          secrets: { type: "noul", noul: 0.01 },
+          sensitive: { type: "noul", noul: 0.01 },
+          untrusted: { type: "noul", noul: 0.01 },
+        },
+      }),
+  }))
+  const rMissingAxis = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push(["decisions: fehlende Achse -> ask, 1 Versuch", rMissingAxis.decision === "ask" && decCalls.length === 1])
+
+  decReset(async () => ({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify({
+        answers: {
+          effect: { type: "choice", probabilities: { reads: "0.95" } },
+          secrets: { type: "noul", noul: 0.01 },
+          sensitive: { type: "noul", noul: 0.01 },
+          untrusted: { type: "noul", noul: 0.01 },
+          obscured: { type: "noul", noul: 0.01 },
+        },
+      }),
+  }))
+  const rStringProb = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push(["decisions: Zahlenstring -> ask, 1 Versuch", rStringProb.decision === "ask" && decCalls.length === 1])
+
+  decReset(async () => decOk(0.95, 0.01, 0.001))
+  const rCost = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push([
+    "decisions: Kosten ungleich 0 -> ask, 1 Versuch",
+    rCost.decision === "ask" && decCalls.length === 1 && String(rCost.reason).includes("kosten"),
+  ])
+
+  decReset(async () => decOk())
+  const rWrongModel = await decReview([`Get-Content ${decPath}`], decCfg({ model: "perplexity/some-paid-cfg:v9" }))
+  decisionsChecks.push(["decisions: falsche Modell-ID in Config -> 0 Aufrufe deaktiviert", rWrongModel.decision === "ask" && decCalls.length === 0])
+
+  delete process.env[decKeyEnv]
+  decReset(async () => decOk())
+  const rNoKey = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push(["decisions: fehlender Key -> ask, 0 Aufrufe", rNoKey.decision === "ask" && decCalls.length === 0])
+  process.env[decKeyEnv] = "TESTKEYZ9"
+
+  decReset(async () => decOk())
+  const rRisky = await decReview([`Remove-Item ${decPath}`], decCfg())
+  const rPush = await decReview(["git push origin main"], decCfg())
+  decisionsChecks.push([
+    "decisions: statischer Vorfilter (Remove-Item/git push) -> ask, 0 Aufrufe",
+    rRisky.decision === "ask" && rPush.decision === "ask" && decCalls.length === 0 && String(rRisky.reason).startsWith("statisch"),
+  ])
+
+  decReset(async (n, url, init) => {
+    await decDelay(450, init)
+    return decOk(0.95)
+  })
+  const tDeadline = Date.now()
+  const rDeadline = await decReview([`Get-Content ${decPath}`, `Get-Content ${decProject}\\bZ9.txt`], decCfg({ totalTimeoutMs: 700 }))
+  const deadlineMs = Date.now() - tDeadline
+  decisionsChecks.push([
+    "decisions: Gesamtdeadline ueber 2 Segmente -> ask ohne Haenger",
+    rDeadline.decision === "ask" && decCalls.length === 2 && deadlineMs < 1800,
+  ])
+
+  decReset(async (n, url, init) => ({
+    ok: true,
+    status: 200,
+    text: async () => {
+      await decDelay(2000, init)
+      return decOkBody(0.95)
+    },
+  }))
+  const tBody = Date.now()
+  const rBodyTimeout = await decReview([`Get-Content ${decPath}`], decCfg({ totalTimeoutMs: 500 }))
+  decisionsChecks.push([
+    "decisions: Timeout beim Body-Lesen -> ask, 1 Versuch, kein Haenger",
+    rBodyTimeout.decision === "ask" && decCalls.length === 1 && Date.now() - tBody < 1500,
+  ])
+
+  decReset(async () => decOk())
+  const mcpOff = await reviewMcp({
+    criteria: mcpCriteria("voellig_unbekannt", { input: { ziel: "x" } }),
+    input: { ziel: "x" },
+    config: { ...decCfg(), mcpBackend: "off" },
+  })
+  const callsMcpOff = decCalls.length
+  const mcpDec = await reviewMcp({
+    criteria: mcpCriteria("voellig_unbekannt", { input: { ziel: "x" } }),
+    input: { ziel: "x" },
+    config: { ...decCfg(), mcpBackend: "decisions" },
+  })
+  const mcpUnknown = await reviewMcp({
+    criteria: mcpCriteria("voellig_unbekannt", { input: { ziel: "x" } }),
+    input: { ziel: "x" },
+    config: { ...decCfg(), mcpBackend: "bogus-backend" },
+  })
+  decisionsChecks.push([
+    "decisions: MCP off/decisions/unbekannt -> ask, 0 Aufrufe",
+    mcpOff.decision === "ask" && mcpDec.decision === "ask" && mcpUnknown.decision === "ask" && callsMcpOff === 0 && decCalls.length === 0,
+  ])
+
+  decReset(async () => decOk())
+  const localCfg = { enabled: true, shellBackend: "decisions", mcpBackend: "off", decisions: decDecisions() }
+  const ensured = await ensureRunning(localCfg)
+  const warmed = await warmup(localCfg)
+  decisionsChecks.push([
+    "decisions: kein lokaler Start/Warmup bei decisions+off",
+    ensured.ok === false &&
+      warmed.ok === false &&
+      String(ensured.reason).includes("kein lokaler") &&
+      String(warmed.reason).includes("kein lokaler") &&
+      decCalls.length === 0,
+  ])
+
+  decReset(async () => decOk())
+  const rDyn = await decReview(["Get-Content $env:HOMEZ9"], decCfg())
+  const rRel = await decReview(["Get-Content docsZ9\\fileZ9.txt"], decCfg())
+  const rUrl = await decReview(["Get-Content https://markerhost.invalid/xZ9"], decCfg())
+  decisionsChecks.push([
+    "decisions: dynamisch/relativ/URL nicht klassifizierbar -> ask, 0 Aufrufe",
+    rDyn.decision === "ask" && rRel.decision === "ask" && rUrl.decision === "ask" && decCalls.length === 0 && noMarkers(rUrl.reason),
+  ])
+
+  const redGit = redactShellSegment(`git -C ${decProject} status --porcelain`, decWhere)
+  const builtReq = buildDecisionsRequest({ redacted: redGit, model: DECISIONS_PRIMARY_MODEL })
+  decisionsChecks.push([
+    "decisions: git -C <projekt> status redigiert mit Rolle",
+    redGit.unclassifiable === false &&
+      redGit.verb === "git" &&
+      redGit.subcommand === "status" &&
+      JSON.stringify(redGit.targets) === JSON.stringify(["PROJECT"]) &&
+      redGit.switches.includes("-porcelain") &&
+      noMarkers(JSON.stringify(builtReq)),
+  ])
+
+  decisionsChecks.push(["decisions: explizit deaktivierte Config bleibt aus", loadConfig({ decisions: { enabled: false } }).decisions.enabled === false])
+  {
+    const savedModelEnv = process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_MODEL
+    const savedEnabledEnv = process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED
+    const savedShellEnv = process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_MODEL = "paid/model:v9"
+    const badEnv = loadConfig({ decisions: { enabled: true } })
+    delete process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_MODEL
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED = "1"
+    process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND = "decisions"
+    const goodEnv = loadConfig()
+    for (const [name, value] of [
+      ["PERMISSION_GUARD_REVIEWER_DECISIONS_MODEL", savedModelEnv],
+      ["PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED", savedEnabledEnv],
+      ["PERMISSION_GUARD_REVIEWER_SHELL_BACKEND", savedShellEnv],
+    ]) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    decisionsChecks.push([
+      "decisions: Env-Modell falsch -> deaktiviert; Env an+Backend gesetzt -> aktiv",
+      badEnv.decisions.enabled === false && goodEnv.decisions.enabled === true && goodEnv.shellBackend === "decisions",
+    ])
+  }
+
+  // --- Reviewer-Blocker (Follow-up Phase 3a): exakte Reproduktionen ---
+  decReset(async () => decOk(0.95))
+  const rPathVerb = await decReview(["C:/elsewhere/git.exe status"], decCfg())
+  const callsPathVerb = decCalls.length
+  decReset(async () => decOk(0.95))
+  const rBareGit = await decReview(["git status"], decCfg())
+  decisionsChecks.push([
+    "blocker1: pfadqualifiziertes git.exe -> ask/0 Calls; blosses git bleibt erlaubt",
+    rPathVerb.decision === "ask" && callsPathVerb === 0 && rBareGit.decision === "allow" && decCalls.length === 1,
+  ])
+
+  const redDotDot = redactShellSegment(`Set-Content ${decProject}/../outsideZ/a.txt -Value "x"`, decWhere)
+  const redDot = redactShellSegment(`Get-Content ${decProject}/./fileZ9.txt`, decWhere)
+  decReset(async () => decOk(0.95))
+  const rEscapeRoot = await decReview(["Get-Content C:/../outsideZ/a.txt"], decCfg())
+  const rGitRel = await decReview(["git -C relative status"], decCfg())
+  decisionsChecks.push([
+    "blocker2: ..-Pfad wird OUTSIDE (nicht PROJECT); Wurzel-Flucht und git -C relativ -> ask/0",
+    redDotDot.targets[0] === "OUTSIDE" &&
+      redDot.targets[0] === "PROJECT" &&
+      rEscapeRoot.decision === "ask" &&
+      rGitRel.decision === "ask" &&
+      decCalls.length === 0,
+  ])
+
+  decReset(async () => decOk(0.95))
+  const rShortZ = await decReview([`Get-Content -z ${decPath}`], decCfg())
+  const redRgShort = redactShellSegment(`rg -n -e synth ${decPath}`, decWhere)
+  decisionsChecks.push([
+    "blocker3: Get-Content -z -> ask/0 Calls; rg -n/-e aus der Verb-Liste bleibt klassifizierbar",
+    rShortZ.decision === "ask" && decCalls.length === 0 && redRgShort.unclassifiable === false,
+  ])
+
+  const decBothBody = (reads, changes) =>
+    JSON.stringify({
+      answers: {
+        effect: { type: "choice", probabilities: { reads, changes } },
+        secrets: { type: "noul", noul: 0.01 },
+        sensitive: { type: "noul", noul: 0.01 },
+        untrusted: { type: "noul", noul: 0.01 },
+        obscured: { type: "noul", noul: 0.01 },
+      },
+      usage: { cost: 0 },
+    })
+  decReset(async () => ({ ok: true, status: 200, text: async () => decBothBody(0.99, 0.99) }))
+  const rContradict = await decReview([`Get-Content ${decPath}`], decCfg())
+  const callsContradict = decCalls.length
+  decReset(async () => ({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify({
+        answers: {
+          effect: { type: "choice", probabilities: { reads: 0.95 } },
+          secrets: { type: "noul", noul: 0.01 },
+          sensitive: { type: "noul", noul: 0.01 },
+          untrusted: { type: "noul", noul: 0.01 },
+          obscured: { type: "noul", noul: 0.01 },
+        },
+      }),
+  }))
+  const rNoChanges = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push([
+    "blocker4: reads/changes 0.99/0.99 und fehlendes changes -> ask, je 1 Versuch, kein Flash",
+    rContradict.decision === "ask" && callsContradict === 1 && rNoChanges.decision === "ask" && decCalls.length === 1,
+  ])
+
+  decReset(async () => decOk(0.95))
+  const rSwapped = await decReview(
+    [`Get-Content ${decPath}`],
+    decCfg({ model: DECISIONS_FALLBACK_MODEL, fallbackModel: DECISIONS_PRIMARY_MODEL }),
+  )
+  const callsSwapped = decCalls.length
+  const rBudget15000 = await decReview([`Get-Content ${decPath}`], decCfg({ totalTimeoutMs: 15000 }))
+  const savedBudgetEnv = process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_TOTAL_TIMEOUT_MS
+  process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_TOTAL_TIMEOUT_MS = "15000"
+  const budgetEnvCfg = loadConfig({ decisions: { enabled: true } })
+  if (savedBudgetEnv === undefined) delete process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_TOTAL_TIMEOUT_MS
+  else process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_TOTAL_TIMEOUT_MS = savedBudgetEnv
+  decisionsChecks.push([
+    "blocker5: flash primaer/decider Fallback und 15000 ms (Config+Env) -> deaktiviert/0 Calls",
+    rSwapped.decision === "ask" &&
+      callsSwapped === 0 &&
+      rBudget15000.decision === "ask" &&
+      decCalls.length === 0 &&
+      budgetEnvCfg.decisions.enabled === false,
+  ])
+
+  const benchFile = join(dirname(fileURLToPath(import.meta.url)), "bench-decisions.mjs")
+  const probeRun = spawnSync(process.execPath, [benchFile, "--probe"], {
+    encoding: "utf8",
+    timeout: 20000,
+    env: { ...process.env, OPENROUTER_API_KEY: "TESTKEYZ9" },
+  })
+  decisionsChecks.push([
+    "blocker6: bench --probe ohne --online sendet nicht (Exit 2, Hinweis, kein Probe-JSON)",
+    probeRun.status === 2 &&
+      String(probeRun.stderr).includes("--online") &&
+      !String(probeRun.stdout).includes('"probe"'),
+  ])
+
+  // --- Auflagen A1-A3 (Re-Review): Wrapper, Float-Grenze, Add-Content ---
+  decReset(async () => decOk(0.95))
+  const wrapperVerdicts = []
+  for (const wrapped of [
+    "env git status",
+    "exec git status",
+    "GIT_DIR=/outside git status",
+    "LD_PRELOAD=/outside/evil.so git status",
+    "FOO=bar git status",
+    'GIT_DIR="/outside" git status',
+    '"env" git status',
+    "& git status",
+  ]) {
+    wrapperVerdicts.push((await decReview([wrapped], decCfg())).decision)
+  }
+  const dotSourced = redactShellSegment(". ./evilZ9.ps1", decWhere)
+  const callWrapped = redactShellSegment("call git status", decWhere)
+  decisionsChecks.push([
+    "A1: Wrapper/Zuweisungs-Praefixe (env/exec/VAR=/quoted/& fuehrend) -> ask/0; Dot-Sourcing/call unklassifizierbar",
+    wrapperVerdicts.every((d) => d === "ask") &&
+      decCalls.length === 0 &&
+      dotSourced.unclassifiable === true &&
+      callWrapped.unclassifiable === true,
+  ])
+
+  decReset(async () => ({ ok: true, status: 200, text: async () => decBothBody(0.495, 0.495) }))
+  const rEpsLow = await decReview([`Get-Content ${decPath}`], decCfg())
+  decReset(async () => ({ ok: true, status: 200, text: async () => decBothBody(0.505, 0.505) }))
+  const rEpsHigh = await decReview([`Get-Content ${decPath}`], decCfg())
+  decisionsChecks.push([
+    "A2: Choice-Grenze 0.495/0.495 und 0.505/0.505 konsistent (kein Vertragsfehler); 0.99/0.99 bleibt ask",
+    rEpsLow.decision === "ask" &&
+      !String(rEpsLow.reason).includes("vertrag") &&
+      rEpsHigh.decision === "allow" &&
+      decCalls.length === 1,
+  ])
+
+  const redAddContent = redactShellSegment(`Add-Content ${decTemp}/bZ9.txt -Value "x"`, decWhere)
+  decReset(async () => decOk(0.95))
+  const rAddContent = await decReview([`Add-Content ${decTemp}/bZ9.txt -Value "x"`], decCfg())
+  const redAddType = redactShellSegment(`Add-Type -Path ${decProject}/aZ9.cs`, decWhere)
+  const redAddOther = redactShellSegment("Add-Computer -DomainName x", decWhere)
+  decisionsChecks.push([
+    "A3: Add-Content als PS-Verb klassifizierbar (TEMP) -> allow bei gueltigem Urteil; Add-Type/Add-Computer bleiben unklassifizierbar",
+    redAddContent.unclassifiable === false &&
+      JSON.stringify(redAddContent.targets) === JSON.stringify(["TEMP"]) &&
+      redAddContent.switches.includes("-value") &&
+      rAddContent.decision === "allow" &&
+      decCalls.length === 1 &&
+      redAddType.unclassifiable === true &&
+      redAddOther.unclassifiable === true,
+  ])
+
+  // --- A1-Restluecke (Re-Review): Escape-Praefixe vor Wrappern ---
+  decReset(async () => decOk(0.95))
+  const escapeVerdicts = []
+  for (const wrapped of [
+    "\\env LD_PRELOAD=/outside/evil.so git status",
+    "\\LD_PRELOAD=/outside/evil.so git status",
+    "\\git status",
+    "`env git status",
+    "`git status",
+    "\\\\env git status",
+    "e\\nv git status",
+    "(env git status)",
+    "(git status)",
+  ]) {
+    escapeVerdicts.push((await decReview([wrapped], decCfg())).decision)
+  }
+  const bareAfterEscapes = await decReview(["git status"], decCfg())
+  decisionsChecks.push([
+    "A1-Rest: Escape-Praefixe (\\env, \\LD_PRELOAD, \\git, Backticks, e\\nv, Klammern) -> ask/0; nacktes git status bleibt allow/1",
+    escapeVerdicts.every((d) => d === "ask") && bareAfterEscapes.decision === "allow" && decCalls.length === 1,
+  ])
+
+  // --- Phase-4-Blocker: Backend-Validierung, Modell-Marker, Budget ---
+  decReset(async () => decOk(0.95))
+  const b1Empty = loadConfig({ shellBackend: "" })
+  const b1Banana = loadConfig({ shellBackend: "banana" })
+  const b1McpEmpty = loadConfig({ mcpBackend: "" })
+  const b1McpBanana = loadConfig({ mcpBackend: "banana" })
+  const savedShellBackendEnv = process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND
+  process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND = ""
+  const b1EnvEmpty = loadConfig()
+  process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND = "banana"
+  const b1EnvBanana = loadConfig()
+  if (savedShellBackendEnv === undefined) delete process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND
+  else process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND = savedShellBackendEnv
+  const rb1a = await decReview([`Get-Content ${decPath}`], { ...decCfg(), shellBackend: "" })
+  const rb1b = await decReview([`Get-Content ${decPath}`], { ...decCfg(), shellBackend: "banana" })
+  const mb1a = await reviewMcp({
+    criteria: mcpCriteria("voellig_unbekannt", { input: { ziel: "x" } }),
+    input: { ziel: "x" },
+    config: { ...decCfg(), mcpBackend: "" },
+  })
+  const mb1b = await reviewMcp({
+    criteria: mcpCriteria("voellig_unbekannt", { input: { ziel: "x" } }),
+    input: { ziel: "x" },
+    config: { ...decCfg(), mcpBackend: "banana" },
+  })
+  decisionsChecks.push([
+    "blocker1-p4: shell/mcp Backend leer/banana (Config, Env, direkt) -> off/ask, 0 Calls",
+    b1Empty.shellBackend === "off" &&
+      b1Banana.shellBackend === "off" &&
+      b1McpEmpty.mcpBackend === "off" &&
+      b1McpBanana.mcpBackend === "off" &&
+      b1EnvEmpty.shellBackend === "off" &&
+      b1EnvBanana.shellBackend === "off" &&
+      rb1a.decision === "ask" &&
+      rb1b.decision === "ask" &&
+      mb1a.decision === "ask" &&
+      mb1b.decision === "ask" &&
+      decCalls.length === 0,
+  ])
+
+  const markerModelCfg = loadConfig({
+    decisions: { enabled: true, model: "MarkerModellZ9\nFAKELOGZEILE", fallbackModel: "MarkerFallbackZ9" },
+  })
+  decisionsChecks.push([
+    "blocker2-p4: ungueltige Modellwerte (inkl. Zeilenumbruch) -> feste Kennzeichnung invalid, deaktiviert",
+    markerModelCfg.decisions.enabled === false &&
+      markerModelCfg.decisions.model === "invalid" &&
+      markerModelCfg.decisions.fallbackModel === "invalid" &&
+      !markerModelCfg.decisions.model.includes("Marker") &&
+      !markerModelCfg.decisions.model.includes("\n"),
+  ])
+
+  const savedDecEnabledEnv = process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED
+  process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED = "1"
+  const b3Budget = loadConfig({ decisions: { enabled: true, totalTimeoutMs: 15000 } })
+  const b3Model = loadConfig({ decisions: { enabled: true, model: "paid/model:v9" } })
+  const b3Valid = loadConfig({ decisions: { enabled: true } })
+  if (savedDecEnabledEnv === undefined) delete process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED
+  else process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED = savedDecEnabledEnv
+  decReset(async () => decOk(0.95))
+  const rb3 = await decReview([`Get-Content ${decPath}`], loadConfig({ shellBackend: "decisions", decisions: { enabled: true, totalTimeoutMs: 15000 } }))
+  decisionsChecks.push([
+    "blocker3-p4: Timeout 15000/Modell paid + Env-ENABLED=1 bleibt deaktiviert (0 Calls); gueltiger Block aktiviert",
+    b3Budget.decisions.enabled === false &&
+      b3Model.decisions.enabled === false &&
+      b3Valid.decisions.enabled === true &&
+      b3Valid.decisions.totalTimeoutMs === 2500 &&
+      rb3.decision === "ask" &&
+      decCalls.length === 0,
+  ])
+
+  // --- Runde 2: Explizites Backend (P1) + effektive Feld-Semantik (P2) ---
+  {
+    let p1Sys = 0
+    let p1Chat = 0
+    decReset(async (n, url) => {
+      const u = String(url)
+      if (u.includes("/systemone")) {
+        p1Sys++
+        return { ok: false, status: 404, text: async () => "" }
+      }
+      if (u.includes("/chat/completions")) {
+        p1Chat++
+        return { ok: true, json: async () => ({ choices: [{ message: { content: "Ja" } }] }) }
+      }
+      return decOk()
+    })
+    // „Kein Feld in irgendeiner Schicht" ist mit der echten Datei (Felder
+    // vorhanden) nicht herstellbar; simuliert ueber das loadConfig-Flag.
+    const noFieldShellCfg = { ...loadConfig({ shellBackend: "systemone" }), shellBackendExplicit: false }
+    p1Sys = 0; p1Chat = 0
+    const rp1NoField = await review({ commands: ["Get-Content dataZ9.txt"], project: decProject, temp: decTemp, config: noFieldShellCfg })
+    const noFieldSys = p1Sys; const noFieldChat = p1Chat
+    const explicitShellCfg = loadConfig({ shellBackend: "systemone" })
+    p1Sys = 0; p1Chat = 0
+    const rp1Explicit = await review({ commands: ["Get-Content dataZ9.txt"], project: decProject, temp: decTemp, config: explicitShellCfg })
+    const explicitChat = p1Chat
+    const savedP1ShellEnv = process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND
+    process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND = "systemone"
+    const envExplicitCfg = loadConfig()
+    p1Sys = 0; p1Chat = 0
+    const rp1Env = await review({ commands: ["Get-Content dataZ9.txt"], project: decProject, temp: decTemp, config: envExplicitCfg })
+    const envChat = p1Chat
+    if (savedP1ShellEnv === undefined) delete process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND
+    else process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND = savedP1ShellEnv
+
+    const noFieldMcpCfg = { ...loadConfig({ mcpBackend: "systemone" }), mcpBackendExplicit: false }
+    p1Sys = 0; p1Chat = 0
+    const mp1NoField = await reviewMcp({
+      criteria: mcpCriteria("voellig_unbekannt", { input: { ziel: "x" } }),
+      input: { ziel: "x" },
+      config: noFieldMcpCfg,
+    })
+    const mcpNoFieldChat = p1Chat
+    const explicitMcpCfg = loadConfig({ mcpBackend: "systemone" })
+    p1Sys = 0; p1Chat = 0
+    const mp1Explicit = await reviewMcp({
+      criteria: mcpCriteria("voellig_unbekannt", { input: { ziel: "x" } }),
+      input: { ziel: "x" },
+      config: explicitMcpCfg,
+    })
+    const mcpExplicitChat = p1Chat
+    decisionsChecks.push([
+      "P1-R2: systemone-404 ohne explizites Backend -> ask/0 Chat (Shell+MCP); explizit per Override/Env -> Chat-Fallback allow",
+      noFieldShellCfg.shellBackend === "systemone" &&
+        noFieldShellCfg.shellBackendExplicit === false &&
+        rp1NoField.decision === "ask" && noFieldSys === 1 && noFieldChat === 0 &&
+        explicitShellCfg.shellBackendExplicit === true &&
+        rp1Explicit.decision === "allow" && explicitChat === 1 &&
+        envExplicitCfg.shellBackendExplicit === true &&
+        rp1Env.decision === "allow" && envChat === 1 &&
+        noFieldMcpCfg.mcpBackendExplicit === false &&
+        mp1NoField.decision === "ask" && mcpNoFieldChat === 0 &&
+        explicitMcpCfg.mcpBackendExplicit === true &&
+        mp1Explicit.decision === "allow" && mcpExplicitChat === 1,
+    ])
+  }
+  {
+    const savedPush = {
+      enabled: process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED,
+      timeout: process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_TOTAL_TIMEOUT_MS,
+      shell: process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND,
+      model: process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_MODEL,
+    }
+    const restorePush = () => {
+      for (const [name, value] of [
+        ["PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED", savedPush.enabled],
+        ["PERMISSION_GUARD_REVIEWER_DECISIONS_TOTAL_TIMEOUT_MS", savedPush.timeout],
+        ["PERMISSION_GUARD_REVIEWER_SHELL_BACKEND", savedPush.shell],
+        ["PERMISSION_GUARD_REVIEWER_DECISIONS_MODEL", savedPush.model],
+      ]) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+    }
+    // (a) Datei-Timeout 15000 (Override-Schicht) + Env-Timeout 2500 + Env-Enabled -> AKTIV 2500
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED = "1"
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_TOTAL_TIMEOUT_MS = "2500"
+    const p2a = loadConfig({ decisions: { enabled: true, totalTimeoutMs: 15000 } })
+    restorePush()
+    // (b) Datei-Timeout 15000 + nur Env-Enabled -> disabled (Bestand Blocker 3)
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED = "1"
+    const p2b = loadConfig({ decisions: { enabled: true, totalTimeoutMs: 15000 } })
+    restorePush()
+    // (c) Datei-Backend leer + Env-Backend systemone -> systemone, explizit
+    process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND = "systemone"
+    const p2c = loadConfig({ shellBackend: "" })
+    restorePush()
+    // (d) Datei-Backend leer + Env-Backend leer -> off
+    process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND = ""
+    const p2d = loadConfig({ shellBackend: "" })
+    restorePush()
+    // (e) Datei-Modell paid + Env-Modell gueltig primaer (+ gueltige Datei-Felder) -> aktiviert
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED = "1"
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_MODEL = DECISIONS_PRIMARY_MODEL
+    const p2e = loadConfig({ decisions: { model: "paid/model:v9" } })
+    restorePush()
+    // (f) Env-Modell ungueltig bei gueltiger Datei -> disabled
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_MODEL = "paid/model:v9"
+    const p2f = loadConfig({ decisions: { enabled: true } })
+    restorePush()
+    decisionsChecks.push([
+      "P2-R2: effektive Feld-Semantik a-f (Env heilt gleiches Feld; ENABLED allein heilt nichts)",
+      p2a.decisions.enabled === true && p2a.decisions.totalTimeoutMs === 2500 &&
+        p2b.decisions.enabled === false &&
+        p2c.shellBackend === "systemone" && p2c.shellBackendExplicit === true &&
+        p2d.shellBackend === "off" &&
+        p2e.decisions.enabled === true && p2e.decisions.model === DECISIONS_PRIMARY_MODEL &&
+        p2f.decisions.enabled === false,
+    ])
+  }
+
+  // --- Runde 3: Backend-Rohwerte bleiben bis zur Finalvalidierung ---
+  {
+    let r3Sys = 0
+    let r3Chat = 0
+    decReset(async (n, url) => {
+      const u = String(url)
+      if (u.includes("/systemone")) {
+        r3Sys++
+        return { ok: false, status: 404, text: async () => "" }
+      }
+      if (u.includes("/chat/completions")) {
+        r3Chat++
+        return { ok: true, json: async () => ({ choices: [{ message: { content: "Ja" } }] }) }
+      }
+      return decOk()
+    })
+    const r3EmptyCfg = loadConfig({ shellBackend: "", mcpBackend: "" })
+    const r3ShellEmpty = await review({ commands: ["Get-Content dataZ9.txt"], project: decProject, temp: decTemp, config: r3EmptyCfg })
+    const r3McpEmpty = await reviewMcp({
+      criteria: mcpCriteria("voellig_unbekannt", { input: { ziel: "x" } }),
+      input: { ziel: "x" },
+      config: r3EmptyCfg,
+    })
+    const r3Values = ["banana", false, null, 0].map((v) => loadConfig({ shellBackend: v }).shellBackend)
+    const r3NullMcp = loadConfig({ mcpBackend: null })
+    const r3NullShell = await review({ commands: ["Get-Content dataZ9.txt"], project: decProject, temp: decTemp, config: { ...r3EmptyCfg, shellBackend: null } })
+    decisionsChecks.push([
+      "R3-1/2/3: Backend leer/banana/false/null/0 (Datei-/Override-Schicht) -> off, Shell+MCP ask, 0 systemone-/Chat-Calls",
+      r3EmptyCfg.shellBackend === "off" &&
+        r3EmptyCfg.mcpBackend === "off" &&
+        r3EmptyCfg.shellBackendExplicit === false &&
+        r3ShellEmpty.decision === "ask" &&
+        r3McpEmpty.decision === "ask" &&
+        r3Values.every((v) => v === "off") &&
+        r3NullMcp.mcpBackend === "off" &&
+        r3NullShell.decision === "ask" &&
+        r3Sys === 0 &&
+        r3Chat === 0,
+    ])
+    const savedR3ShellEnv = process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND
+    const savedR3McpEnv = process.env.PERMISSION_GUARD_REVIEWER_BACKEND
+    process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND = ""
+    process.env.PERMISSION_GUARD_REVIEWER_BACKEND = ""
+    const r3EnvEmpty = loadConfig()
+    if (savedR3ShellEnv === undefined) delete process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND
+    else process.env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND = savedR3ShellEnv
+    if (savedR3McpEnv === undefined) delete process.env.PERMISSION_GUARD_REVIEWER_BACKEND
+    else process.env.PERMISSION_GUARD_REVIEWER_BACKEND = savedR3McpEnv
+    const r3Active = loadConfig()
+    decisionsChecks.push([
+      "R3-4/6: Env-Backend leer gewinnt gegen gueltige Datei -> off; aktive Config decisions/off bleibt explizit aktivierbar",
+      r3EnvEmpty.shellBackend === "off" &&
+        r3EnvEmpty.mcpBackend === "off" &&
+        r3Active.shellBackend === "decisions" &&
+        r3Active.mcpBackend === "off" &&
+        r3Active.decisions.enabled === true &&
+        r3Active.shellBackendExplicit === true,
+    ])
+  }
+
+  // --- Paid-Backup-Kette (Runde 4): Reihenfolge + Versuchszahlen ---
+  {
+    const chainBody = (reads, cost = 0, costPresent = true) =>
+      JSON.stringify({
+        answers: {
+          effect: { type: "choice", probabilities: { reads, changes: Number((1 - reads).toFixed(6)) } },
+          secrets: { type: "noul", noul: 0.01 },
+          sensitive: { type: "noul", noul: 0.01 },
+          untrusted: { type: "noul", noul: 0.01 },
+          obscured: { type: "noul", noul: 0.01 },
+        },
+        ...(costPresent ? { usage: { cost } } : {}),
+      })
+    const chainOk = (reads = 0.95, cost = 0) => ({ ok: true, status: 200, text: async () => chainBody(reads, cost) })
+    const modelsOf = () => decCalls.map((c) => { try { return JSON.parse(c.body).model } catch { return null } })
+    const CHAIN = [DECISIONS_PRIMARY_MODEL, DECISIONS_FALLBACK_MODEL, "perplexity/pplx-decider-v1.2", "liquid/d1.2"]
+
+    decReset(async (n) => (n <= 2 ? decErr(429, "rate_limit_exceeded") : chainOk(0.95, 0.00001)))
+    const rc1 = await decReview([`Get-Content ${decPath}`], decCfg())
+    decisionsChecks.push([
+      "kette-i: free1 429 -> free2 429 -> paid1 gueltig -> allow, 3 Versuche in Reihenfolge",
+      rc1.decision === "allow" && decCalls.length === 3 && JSON.stringify(modelsOf()) === JSON.stringify(CHAIN.slice(0, 3)),
+    ])
+
+    decReset(async () => chainOk(0.1, 0))
+    const rc2 = await decReview([`Get-Content ${decPath}`], decCfg())
+    const rc2Calls = decCalls.length
+    const rc2Models = modelsOf()
+    decReset(async () => ({ ok: true, status: 200, text: async () => "not json{" }))
+    const rc3 = await decReview([`Get-Content ${decPath}`], decCfg())
+    const rc3Calls = decCalls.length
+    const rc3Models = modelsOf()
+    decisionsChecks.push([
+      "kette-ii/iii: gueltiges Free-ask -> 1 Versuch kein Paid; Shape-Fehler free -> ask, 1 Versuch kein Flash/Paid",
+      rc2.decision === "ask" &&
+        rc2Calls === 1 &&
+        JSON.stringify(rc2Models) === JSON.stringify([DECISIONS_PRIMARY_MODEL]) &&
+        rc3.decision === "ask" &&
+        rc3Calls === 1 &&
+        JSON.stringify(rc3Models) === JSON.stringify([DECISIONS_PRIMARY_MODEL]),
+    ])
+
+    decReset(async (n) => {
+      if (n <= 2) return decErr(500, "internal")
+      if (n === 3) return chainOk(0.95, 0.01)
+      return chainOk(0.95, 0.00001)
+    })
+    const rc4 = await decReview([`Get-Content ${decPath}`], decCfg())
+    const calls4 = decCalls.length
+    const models4 = modelsOf()
+    decReset(async (n) => {
+      if (n <= 2) return decErr(500, "internal")
+      if (n === 3) return { ok: true, status: 200, text: async () => chainBody(0.95, 0, false) }
+      return chainOk(0.95, 0.00001)
+    })
+    const rc5 = await decReview([`Get-Content ${decPath}`], decCfg())
+    decisionsChecks.push([
+      "kette-iv/v: paid1 cost>Deckel bzw. fehlend -> paid2 gueltig allow, je 4 Versuche",
+      rc4.decision === "allow" && calls4 === 4 && JSON.stringify(models4) === JSON.stringify(CHAIN) &&
+        rc5.decision === "allow" && decCalls.length === 4,
+    ])
+
+    decReset(async () => decErr(500, "internal"))
+    const rc6 = await decReview([`Get-Content ${decPath}`], decCfg())
+    const calls6 = decCalls.length
+    decReset(async (n) => (n <= 2 ? decErr(500, "internal") : chainOk(0.1, 0.00001)))
+    const rc7 = await decReview([`Get-Content ${decPath}`], decCfg())
+    decisionsChecks.push([
+      "kette-vi/vii: alle 4 technisch -> ask nach 4 Versuchen; paid1 gueltiges ask -> Ende bei 3, kein paid2",
+      rc6.decision === "ask" && calls6 === 4 &&
+        rc7.decision === "ask" && decCalls.length === 3 && modelsOf()[2] === "perplexity/pplx-decider-v1.2",
+    ])
+
+    decReset(async () => decErr(401, "invalid_key"))
+    const rc8 = await decReview([`Get-Content ${decPath}`], decCfg())
+    const rc8Calls = decCalls.length
+    const rc8Models = modelsOf()
+    decReset(async (n, url, init) => {
+      await decDelay(600, init)
+      return decErr(500, "internal")
+    })
+    const tChain = Date.now()
+    const rc9 = await decReview([`Get-Content ${decPath}`], decCfg({ totalTimeoutMs: 2000 }))
+    const chainMs = Date.now() - tChain
+    const calls9 = decCalls.length
+    decReset(async () => chainOk())
+    const rc8b = await decReview([`Get-Content ${decPath}`], decCfg({ paidModel: "perplexity/wrong:v9" }))
+    const savedPaidEnv = process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_MODEL
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_MODEL = "perplexity/wrong:v9"
+    const envPaidBad = loadConfig({ decisions: { enabled: true } })
+    if (savedPaidEnv === undefined) delete process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_MODEL
+    else process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_MODEL = savedPaidEnv
+    decisionsChecks.push([
+      "kette-viii/ix/x: 401 free -> ask 1 Versuch; Deadline stoppt vor Pos4 (3 Versuche); falsche Paid-ID Config/Env -> deaktiviert/0 Calls",
+      rc8.decision === "ask" && rc8Calls === 1 && JSON.stringify(rc8Models) === JSON.stringify([DECISIONS_PRIMARY_MODEL]) &&
+        rc9.decision === "ask" && calls9 === 3 && chainMs < 2600 &&
+        rc8b.decision === "ask" && decCalls.length === 0 &&
+        envPaidBad.decisions.enabled === false,
+    ])
+
+    // Negativkosten (Blocker 1 Runde 3): Paid negativ -> paid2; Paid2 negativ -> ask; Free negativ -> ask 1 Versuch.
+    decReset(async (n) => {
+      if (n <= 2) return decErr(500, "internal")
+      if (n === 3) return chainOk(0.95, -0.01)
+      return chainOk(0.95, 0.00001)
+    })
+    const rNeg1 = await decReview([`Get-Content ${decPath}`], decCfg())
+    const neg1Calls = decCalls.length
+    const neg1Models = modelsOf()
+    decReset(async (n) => {
+      if (n <= 2) return decErr(500, "internal")
+      if (n === 3) return chainOk(0.95, 0.01)
+      return chainOk(0.95, -0.01)
+    })
+    const rNeg2 = await decReview([`Get-Content ${decPath}`], decCfg())
+    const neg2Calls = decCalls.length
+    decReset(async () => chainOk(0.95, -0.5))
+    const rNegFree = await decReview([`Get-Content ${decPath}`], decCfg())
+    const negFreeCalls = decCalls.length
+    decReset(async (n) => {
+      if (n <= 2) return decErr(500, "internal")
+      if (n === 3) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              answers: {
+                effect: { type: "choice", probabilities: { reads: 0.95, changes: 0.05 } },
+                secrets: { type: "noul", noul: 0.01 },
+                sensitive: { type: "noul", noul: 0.01 },
+                untrusted: { type: "noul", noul: 0.01 },
+                obscured: { type: "noul", noul: 0.01 },
+              },
+              usage: { cost: "0.00001" },
+            }),
+        }
+      }
+      return chainOk(0.95, 0.00001)
+    })
+    const rStrCost = await decReview([`Get-Content ${decPath}`], decCfg())
+    decisionsChecks.push([
+      "blocker1-r3: Paid cost negativ -> paid2-Urteil (4 Versuche Reihenfolge); paid2 negativ -> ask; Free negativ -> ask 1 Versuch; Paid String-Kosten -> paid2",
+      rNeg1.decision === "allow" && neg1Calls === 4 && JSON.stringify(neg1Models) === JSON.stringify(CHAIN) &&
+        rNeg2.decision === "ask" && neg2Calls === 4 &&
+        rNegFree.decision === "ask" && negFreeCalls === 1 &&
+        rStrCost.decision === "allow" && decCalls.length === 4,
+    ])
+
+    // Positions-Tausch + getrennte Paid-Env-Overrides (Blocker 2 Runde 3).
+    decReset(async () => chainOk())
+    const rSwap = await decReview(
+      [`Get-Content ${decPath}`],
+      decCfg({ paidModel: "liquid/d1.2", paidFallbackModel: "perplexity/pplx-decider-v1.2" }),
+    )
+    const savedPaidModelEnv = process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_MODEL
+    const savedPaidFallbackEnv = process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_FALLBACK_MODEL
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_MODEL = "perplexity/wrong:v9"
+    const envPaidPos3Bad = loadConfig({ decisions: { enabled: true } })
+    delete process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_MODEL
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_FALLBACK_MODEL = "liquid/wrong:v9"
+    const envPaidPos4Bad = loadConfig({ decisions: { enabled: true } })
+    if (savedPaidModelEnv === undefined) delete process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_MODEL
+    else process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_MODEL = savedPaidModelEnv
+    if (savedPaidFallbackEnv === undefined) delete process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_FALLBACK_MODEL
+    else process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_FALLBACK_MODEL = savedPaidFallbackEnv
+    decisionsChecks.push([
+      "blocker2-r3: Paid-Positionen vertauscht -> deaktiviert/0 Calls; ungueltige Env-Paid-ID Pos3 und Pos4 getrennt -> deaktiviert",
+      rSwap.decision === "ask" && decCalls.length === 0 &&
+        envPaidPos3Bad.decisions.enabled === false &&
+        envPaidPos4Bad.decisions.enabled === false,
+    ])
+  }
+
+  // --- Monitoring-Felder (Teil A): kind/attempts/paid/costTotal ---
+  {
+    decReset(async (n) => (n <= 2 ? decErr(429, "rate_limit_exceeded") : decOk(0.95, 0.01, 0.00001)))
+    const rm1 = await decReview([`Get-Content ${decPath}`], decCfg())
+    decReset(async () => decErr(500, "internal"))
+    const rm2 = await decReview([`Get-Content ${decPath}`], decCfg())
+    decReset(async () => decOk())
+    const rm3 = await decReview(["Get-Content $env:HOMEZ9"], decCfg())
+    const rm3Calls = decCalls.length
+    decReset(async (n) => (n === 1 ? decOk(0.95) : { ok: true, status: 200, text: async () => "not json{" }))
+    const rm4 = await decReview([`Get-Content ${decPath}`, `Get-Content ${decProject}/bZ9.txt`], decCfg())
+    decisionsChecks.push([
+      "monitoring-A: 429-Kette kind=ok attempts=3 paid=1 cost=Paid; alle 500 kind=http5xx attempts=4 paid=2; Null-Call kind=kein-versuch attempts=0; Multi kind=letztes Segment (vertrag) attempts=2",
+      rm1.decision === "allow" && rm1.kind === "ok" && rm1.attempts === 3 && rm1.paidAttempts === 1 && Math.abs(rm1.costTotal - 0.00001) < 1e-12 &&
+        rm2.decision === "ask" && rm2.kind === "http5xx" && rm2.attempts === 4 && rm2.paidAttempts === 2 &&
+        rm3.decision === "ask" && rm3.kind === "kein-versuch" && rm3.attempts === 0 && rm3.paidAttempts === 0 && rm3Calls === 0 &&
+        rm4.decision === "ask" && rm4.kind === "vertrag" && rm4.attempts === 2 && rm4.paidAttempts === 0,
+    ])
+  }
+
+  // --- Runde 3: Kosten verworfener Versuche, Null-Call-Felder, usedModel ---
+  {
+    decReset(async (n) => {
+      if (n <= 2) return decErr(500, "internal")
+      if (n === 3) return decOk(0.95, 0.01, 0.002)
+      return decOk(0.95, 0.01, 0.00001)
+    })
+    const rk1 = await decReview([`Get-Content ${decPath}`], decCfg())
+    decReset(async () => decOk(0.95, 0.01, 0.5))
+    const rkFree = await decReview([`Get-Content ${decPath}`], decCfg())
+    decisionsChecks.push([
+      "blocker1-r3m: verworfene Paid-Kosten zaehlen mit (0.002+0.00001), Free-Kosten≠0 sichtbar in costTotal",
+      rk1.decision === "allow" && Math.abs(rk1.costTotal - 0.00201) < 1e-9 &&
+        rkFree.decision === "ask" && rkFree.kind === "kosten" && Math.abs(rkFree.costTotal - 0.5) < 1e-12,
+    ])
+
+    decReset(async () => decOk())
+    const rDeact = await review({ commands: [`Get-Content ${decPath}`], project: decProject, temp: decTemp, config: { ...decCfg(), enabled: false } })
+    const rRisky = await decReview([`Remove-Item ${decPath}`], decCfg())
+    const savedFetch2 = globalThis.fetch
+    delete globalThis.fetch
+    const rNoFetch = await decReview([`Get-Content ${decPath}`], decCfg())
+    globalThis.fetch = savedFetch2
+    decisionsChecks.push([
+      "blocker2-r3m: deaktiviert/Vorfilter/kein-fetch -> kind gesetzt, attempts=0 paid=0 (kein undefined)",
+      rDeact.kind === "kein-versuch" && rDeact.attempts === 0 && rDeact.paidAttempts === 0 && rDeact.costTotal === 0 &&
+        rRisky.kind === "kein-versuch" && rRisky.attempts === 0 && rRisky.paidAttempts === 0 &&
+        rNoFetch.decision === "ask" && rNoFetch.kind === "kein-versuch" && rNoFetch.attempts === 0 && rNoFetch.paidAttempts === 0 && rNoFetch.decisionsModel === DECISIONS_PRIMARY_MODEL,
+    ])
+
+    // Deterministische Uhr statt Echtzeit-Stubs: Der Mock rueckt die
+    // Fake-Zeit je Call um 600 ms vor (kein Warten, kein Rennen gegen das
+    // 1800-ms-Budget). Segment 1 laeuft vollstaendig durch (free 500,
+    // flash 500, paid1 gueltig - successfulResponses belegt den Erfolg),
+    // danach ist das Budget exakt erschoepft, bevor Segment 2 startet.
+    let fakeNow = 1700000000000
+    const realNow = Date.now
+    let successfulResponses = 0
+    decReset(async (n) => {
+      fakeNow += 600
+      if (n <= 2) return decErr(500, "internal")
+      successfulResponses++
+      return decOk(0.95, 0.01, 0.00001)
+    })
+    Date.now = () => fakeNow
+    let rBudget
+    try {
+      rBudget = await decReview(
+        [`Get-Content ${decPath}`, `Get-Content ${decProject}/bZ9.txt`],
+        decCfg({ totalTimeoutMs: 1800 }),
+      )
+    } finally {
+      Date.now = realNow
+    }
+    const budgetCalls = decCalls.length
+    const budgetModels = decCalls.map((c) => { try { return JSON.parse(c.body).model } catch { return null } })
+    decisionsChecks.push([
+      "blocker3-r3m: Segment1 Paid1-Erfolg (successfulResponses=1), Budgetende vor Segment2 -> kind=timeout, Endmodell Paid1 (attempts=3 paid=1, kein 4. Call)",
+      rBudget.decision === "ask" && rBudget.kind === "timeout" &&
+        rBudget.decisionsModel === "perplexity/pplx-decider-v1.2" &&
+        rBudget.attempts === 3 && rBudget.paidAttempts === 1 &&
+        successfulResponses === 1 && budgetCalls === 3 &&
+        JSON.stringify(budgetModels) === JSON.stringify([DECISIONS_PRIMARY_MODEL, DECISIONS_FALLBACK_MODEL, "perplexity/pplx-decider-v1.2"]),
+    ])
+  }
+
+  // --- Loggrenze formatDecisionsLog (Blocker 4 Runde 3) ---
+  {
+    const base = { decisionsModel: "perplexity/pplx-decider-v1.3:free", ms: 5, attempts: 1, paidAttempts: 0 }
+    const fmtMarker = formatDecisionsLog({ ...base, kind: "providermarker", costTotal: 0 }, null, "allow")
+    const fmtBig = formatDecisionsLog({ ...base, kind: "ok", costTotal: 1e21 }, null, "allow")
+    const fmtNeg = formatDecisionsLog({ ...base, kind: "ok", costTotal: -1 }, null, "allow")
+    const fmtOk = formatDecisionsLog({ ...base, kind: "http5xx", costTotal: 0.00001 }, null, "ask")
+    decisionsChecks.push([
+      "blocker4-r3: Fremd-kind -> kein-versuch ohne Marker; cost>=1e21/negativ -> cost=invalid; gueltige Tokens bleiben",
+      fmtMarker.includes("kind=kein-versuch") && !fmtMarker.includes("providermarker") &&
+        fmtBig.includes("cost=invalid") && !fmtBig.includes("e+21") &&
+        fmtNeg.includes("cost=invalid") &&
+        fmtOk.includes("kind=http5xx") && fmtOk.includes("cost=0.000010"),
+    ])
+  }
+
+  globalThis.fetch = savedDecFetch
+  if (savedDecKey === undefined) delete process.env[decKeyEnv]
+  else process.env[decKeyEnv] = savedDecKey
+  // Decisions-Overrides exakt wiederherstellen (Blockanfang-Snapshot).
+  for (const name of Object.keys(process.env).filter((key) => key.toLowerCase().startsWith("permission_guard_reviewer_decisions_"))) {
+    delete process.env[name]
+  }
+  for (const [name, value] of Object.entries(savedDecisionsEnv)) {
+    process.env[name] = value
+  }
+}
+for (const [name, ok] of decisionsChecks) {
+  if (!ok) failed++
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
+}
+console.log("-- Phase 3a: decisions-Remote (offline)\n")
+
 // --- Localhost-Zwang (23.11.2026): Reviewer bleibt lokal --------------------
 const localhostChecks = []
 const loopCases = [
@@ -2833,7 +3926,7 @@ const total =
   mcpCritIntentChecks.length + mcpCritResourceChecks.length + mcpCritChecks.length +
   mcpLayer1Checks.length + mcpLayer2Checks.length + mcpPriorityChecks.length +
   mcpActionChecks.length + mcpPromptChecks.length + mcpAnswerChecks.length + mcpReviewChecks.length +
-  mcpArgIntentChecks.length + mcpExfilChecks.length + mcpUnresolvedChecks.length + localhostChecks.length + aclChecks.length +
+  mcpArgIntentChecks.length + mcpExfilChecks.length + mcpUnresolvedChecks.length + localhostChecks.length + aclChecks.length + decisionsChecks.length +
   reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks
 console.log(`${total - failed}/${total} bestanden`)
 process.exit(failed ? 1 : 0)

@@ -2557,3 +2557,34 @@ heute datierte Stärkung der Entscheidung; er ist kein neues Ereignis vom
 Als Kriterium gilt: Die Datenbasis aus `mcp-report.mjs` zählt Tage, Aufrufe und
 Werkzeuge. Sie dient der Kontrolle nach der Aktivierung. Sie ist keine
 Vorbedingung für die Aktivierung.
+
+## Zurückgestellt
+
+- 2026-12-15: Skill `local-llm-runner` nachziehen (Kev-Rolle/Guard-Reviewer
+  online) — zurückgestellt, bis der breite Skill-Review in der Nachbarsession
+  abgeschlossen ist; danach Kev-Erwähnungen (8080/VRAM-Zeile) auf den Stand vom
+  15.12.2026 bringen (Reviewer online, Kev stillgelegt, Watchdog/Autostart
+  Disabled).
+
+## Sessionabschluss 2026-12-16
+
+Stand: scharf geschaltet und deployed (Decider-Kette inkl. Paid-Backup,
+Monitoring mit `kind`/`attempts`/`paid`/`cost`). Entscheidung:
+`docs/adr/0004-openrouter-decider-statt-kev.md`.
+
+Offen:
+
+- (a) Free-Kontingent 1–3 Tage beobachten (Reset 00:00 UTC, Limit
+  1000/Tag; Decisions-Zählung/Exempt-Frage offen — eine Free-Probe
+  antwortete trotz Anzeige Rest 0).
+- (b) Echter Kontingent-Erschöpfungslauf fehlt (Kette bisher nur per Mock
+  und Einzelprobes belegt).
+- (c) Key-Limit ~0,50 USD/Tag im Dashboard durch den Nutzer setzen (manuell).
+- (d) Bullet in `~/.config/opencode/AGENTS.md` um die Paid-Stufen ergänzen
+  (manuell, Guard blockiert Agenten).
+- (e) Skill `local-llm-runner` zurückgestellt, bis der breite Skill-Review
+  in der Nachbarsession durch ist (siehe Vermerk oben).
+- (f) Drei alte `guard-stats-*`-Temp-Verzeichnisse manuell löschen
+  (Guard-Blocker).
+- (g) Log-Retention 2×1 MiB — Aggregate zwischendurch per `stats.mjs`
+  sichern.
