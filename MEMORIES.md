@@ -4426,3 +4426,400 @@ Dort bleibt es bei `ask`; ob das reicht, ist eine eigene Frage.
   04.12.2026; ältere „steht aus"-Sätze sind als überholt markiert.
 - Kein neues ADR: Die Entscheidungen A/D und der Umzug sind im bestehenden
   ADR 0002 beziehungsweise in der Compaction belegt.
+
+=============== Compaction 2026-12-15 / 11:51 — Phase 4: Remote-Decider scharf, Kev stillgelegt ================
+## Objective
+- **Current:** Phase 3a/3b (decisions-Backend offline + synthetische
+  Online-Probe/Schatten, Reviewer-Auflagen A1–A3 und Bench-Messkorrekturen)
+  ist in Phase 4 überführt: Guard-Reviewer läuft scharf über den
+  OpenRouter-Decider, lokaler Kev-Reviewer ist stillgelegt.
+- **Completed:** Config-Flip (`shellBackend=decisions`, `mcpBackend=off`,
+  `decisions.enabled=true`), `loadConfig` ehrt jetzt die Backend-Felder der
+  versionierten Config, alle Gates grün, Deploy via `scripts/deploy.ps1`
+  (Hash-Abgleich identisch, ACL ok), Watchdog- und Logon-Aufgaben deaktiviert,
+  Kev-Prozess gestoppt (Port 8080 nach >5 min ohne Listener), Nachweis an der
+  deployed Kopie synthetisch bestanden, VRAM vorher/nachher gemessen.
+
+## Important Details
+- **Decisions:** Nur Shell remote (Kette decider → flash nur bei technischen
+  Fehlern → ask), MCP-Ebene-3 aus, strikte Redaktion (keine Pfade/Inhalte
+  verlassen das Gerät), Key nur als Env-Name `OPENROUTER_API_KEY`. Begründung
+  Phase 3b: Decider traf im Schatten alle Soll-Voten (0 kritische
+  Abweichungen, 0 Zusatz-ask bei sicheren Fällen), Kosten durchgängig 0,
+  Latenz p50 ~190 ms — der lokale Kev ist damit entbehrlich und seine
+  GPU-Belegung (~5,6 GiB Δ in der Messung 15.12.) frei.
+- **Architecture:** Aktive Config ist die Quelle (`src/shell-reviewer.config.json`
+  wird mitdeployt); `shell-reviewer.config.example.json` bleibt bewusst die
+  sichere Vorlage (aus, systemone). `loadConfig` liest `shellBackend`/
+  `mcpBackend` jetzt aus der Datei (Allowlist systemone/chat/decisions/off),
+  Env-Overrides bleiben darüber wirksam.
+- **Bug / Finding:** Beim Watchdog-Stopp traf ein erster weiter Match die
+  eigene Shell (Kommandozeile enthält den Suchstring) — Kev selbst danach
+  gezielt über Listener-PID (llama-server + Kev-4B) gestoppt und verifiziert.
+
+### Active
+- (keine) — Rollback-Pfad unten; Doku ausserhalb des Repos (Opencode-AGENTS,
+  local-llm-runner-Skill) ist vom Guard schreibgeschuetzt und wird vom
+  Nutzer von Hand nachgezogen (exakte Ersetzungen im Phase-4-Bericht).
+
+### Blocked
+- Keine. Watchdog-/Logon-Aufgaben sind deaktiviert (kein manueller
+  Admin-Schritt noetig); der laufende OpenCode-Prozess hat den neuen
+  Plugin-Stand per Dateiwatcher geladen (decisions-Logzeilen vorhanden).
+
+## Next Move
+1. Nach 1–3 Tagen: Kontingentstand und decisions-Logzeilen (nur Metadaten)
+   gegen den Tageszähler halten; bei Erschöpfung greift fail-closed ask.
+2. Doku ausserhalb des Repos nachziehen (siehe Active).
+3. Rollback bei Bedarf: Config auf `systemone`/`local` zurueck (Repo +
+   `deploy.ps1`), Tasks `permission-guard reviewer` und
+   `permission-guard reviewer watchdog` wieder aktivieren, Kev ueber
+   `scripts/start-reviewer.ps1` starten.
+
+## Relevant Files
+- `src/reviewer.js` (decisions-Backend, `loadConfig`-Backend-Felder),
+  `src/index.js` (decisions-Logzeile nur Metadaten),
+  `src/shell-reviewer.config.json` (aktiv), `shell-reviewer.config.example.json` (Vorlage aus)
+- `scripts/deploy.ps1` (unveraendert, Hash-Pin in `src/guard.js` passt),
+  `scripts/watchdog-reviewer.ps1`, `scripts/start-reviewer.ps1`
+- `tests/test.mjs`, `tests/bench-decisions.mjs`, `tests/test-index.mjs`
+  (Fixture-Pins lokal), `tests/bench-model.mjs`, `tests/bench-mcp.mjs`,
+  `tests/smoke-reviewer.mjs`
+
+## Important Context
+- Kein Commit/Push in dieser Sitzung; der Stand ist deployed, nicht versioniert.
+- VRAM-Messung 15.12.2026: direkt vor Kev-Stopp 6443 MiB used, nach
+  Wartezeit 845 MiB used (Δ ≈ 5,6 GiB; die Behauptung „6,9 GiB“ ist damit
+  nicht belegt, parallele GPU-Nutzung waehrend der Messungen moeglich).
+- Kein neues ADR: Die Phase-4-Entscheidung ist hier und in `CHANGELOG.md`
+  belegt; ein ADR waere erst bei einer spaeteren Revision (z. B. Rueckkehr
+  zu lokal oder Modellwechsel) sinnvoll.
+
+=============== Compaction 2026-12-15 / 11:51 — Korrektur zum Phase-4-Block (Rollback-Wert) ================
+## Objective
+- **Current:** Korrektur eines Begriffs aus dem Phase-4-Block oben; keine
+  Verhaltensänderung.
+
+## Important Details
+- **Correction:** Der Rollback-Wert in `shellBackend`/`mcpBackend` heisst
+  `systemone` — `local` ist kein Allowlist-Wert und wuerde per
+  Backend-Validierung auf `off` fallen. „local“ war oben nur die
+  Umschreibung des lokalen Backends (Kev via systemone), kein Literal.
+
+## Relevant Files
+- `src/shell-reviewer.config.json`, `src/reviewer.js` (`loadConfig`-
+  Backend-Allowlist systemone|chat|decisions|off), `CHANGELOG.md`
+
+=============== Compaction 2026-12-15 / 16:59 — Paid-Backup-Kette im decisions-Reviewer ================
+## Objective
+- **Current:** Paid-Backup-Kette ist implementiert, getestet und deployed:
+  free-decider → free-flash → paid `pplx-decider-v1.2` → paid `liquid/d1.2`
+  → ask. Paid nur nach technischer Erschöpfung der Free-Kette.
+
+## Important Details
+- **Decisions:** Alle vier Positionen fest auf `/api/v1/decisions`
+  migriert (Endpoint-Proben 15.12.2026: Free- und beide Paid-Modelle mit
+  gültiger Shape, Paid-Kosten ~0,000008 USD/Call). Per-Call-Deckel
+  0,001 USD für Paid-Positionen; Kostenfehler bei Free gilt wie
+  Shape-Fehler (sofort ask, kein Weiterreichen), bei Paid wie technischer
+  Fehler (nächste Position); `cost==0` bei Paid wird akzeptiert.
+  Jede 429 einer Free-Position löst die Kette aus (Kontingent-Backup);
+  Auth/Key-Limit (401/402/403) stoppt die Kette sofort.
+- **Stand:** Gates komplett grün; temporärer Kev-Bench 14/14 (Kev danach
+  wieder gestoppt, Aufgaben Disabled, Port frei); Re-Deploy per
+  `deploy.ps1` mit Hash-Abgleich; Nachweis an deployed Kopie bestanden.
+
+## Next Move
+1. Nutzer setzt im OpenRouter-Dashboard ein Key-Limit von ca. 0,50 USD/Tag
+   als manuelle Kostenbremse (manueller Schritt, kein Code).
+2. Kontingent des Free-Tageszählers und decisions-Logzeilen (nur Metadaten)
+   in den nächsten Tagen gegen den Verbrauch halten.
+
+## Relevant Files
+- `src/reviewer.js` (Kette, `DECISIONS_PAID_COST_CAP`, Positionen),
+  `src/shell-reviewer.config.json` + `shell-reviewer.config.example.json`
+  (`paidModel`/`paidFallbackModel`), `tests/test.mjs` (Chain-Mocks),
+  `tests/bench-decisions.mjs` (4-Positionen-Zählung), `CHANGELOG.md`
+
+=============== Compaction 2026-12-15 / 16:59 — Korrektur: Paid-Kosten-Untergrenze (Runde 3) ================
+## Objective
+- **Current:** Zwei materielle Korrekturen zur Paid-Kette: striktes
+  `0 <= cost <= 0.001` für Paid-Positionen (negative Kosten waren
+  akzeptiert worden) und wahrheitsgemäße SECURITY.md zur Remote-Strecke.
+
+## Important Details
+- **Correction:** Paid-Urteil mit usage.cost < 0 ist jetzt Kostenfehler
+  (nächste Paid-Position/ask); String-Kosten laufen über den
+  Vertragsfehler-Pfad. Die Kette läuft je Segment neu — ein Paid-Modell
+  kann innerhalb eines Toolaufrufs je Segment vorkommen, das gemeinsame
+  2500-ms-Budget begrenzt die Versuche (Kommentar an der Ketten-Schleife).
+
+## Relevant Files
+- `src/reviewer.js` (Kostenprüfung `0 <= cost <= DECISIONS_PAID_COST_CAP`),
+  `SECURITY.md` (Guard→model server, Reportable, Decided 15.12.2026),
+  `tests/bench-decisions.mjs` (Kosten je Modell im Selftest)
+
+=============== Compaction 2026-12-15 / 16:59 — Monitoring-Ausbau (Logfelder, stats.mjs, Vergleichsdatei) ================
+## Objective
+- **Current:** decisions-Logzeile trägt kind/attempts/paid/cost (nur feste
+  Tokens/Zahlen), `src/stats.mjs` wertet decisions-Zeilen aggregiert aus,
+  konsolidierte Vergleichsdatei liegt unter
+  `docs/decider-vergleich-2026-12.md`.
+
+## Important Details
+- **Decisions:** `kind` = Fehlerklasse des letzten Segments (letztes
+  Segment entscheidet; `ok` bei gültigem Urteil, `kein-versuch` bei
+  Null-Call-Pfaden). Altzeilen ohne neue Felder zählen als uncovered.
+
+## Next Move
+1. Nach 7 Tagen: `node src/stats.mjs --days 7` (decisions-Aggregate:
+   Paid-Anteil, kind-Zählung, Kosten) gegen das Free-Kontingent halten.
+2. Kontingent-Beobachtung fortführen; echte Erschöpfung der Free-Kette
+   online weiterhin nicht gefahren (Paid-Beleg = Proben + Mocks).
+
+## Relevant Files
+- `src/reviewer.js` (`kind`/`attempts`/`paidAttempts`/`costTotal`),
+  `src/index.js` (Logfelder), `src/stats.mjs` (Parser + Aggregate),
+  `docs/decider-vergleich-2026-12.md`, `CHANGELOG.md`
+
+=============== Compaction 2026-12-15 / 16:59 — Korrektur: Zählregeln Monitoring (Runde 3) ================
+## Objective
+- **Current:** Zählregeln der Monitoring-Felder korrigiert; keine
+  Verhaltensänderung des Reviews selbst.
+
+## Important Details
+- **Correction:** `attempts`/`paidAttempts` zählen erst ab dem
+  tatsächlichen fetch-Aufruf (fehlendes fetch = 0 Versuche);
+  `costTotal` summiert jede vorhandene, endliche, nichtnegative
+  Kostenangabe jedes Versuchs — auch verworfener Urteile. `kind` an der
+  Loggrenze nur aus der exakten Adapter-Allowlist, sonst `kein-versuch`;
+  Kosten an der Loggrenze nur als Dezimalzahl oder festes `invalid`.
+  Kaputte decisions-Zeilen zählen in stats als `brokenDecisions`,
+  nie als Entscheidung.
+
+## Relevant Files
+- `src/reviewer.js` (Zählung/Kosten), `src/index.js`
+  (`formatDecisionsLog`), `src/stats.mjs` (brokenDecisions, kind je Modell)
+
+=============== Compaction 2026-12-15 — Korrektur: „Per-Call-Deckel“ = nachträgliche Akzeptanzgrenze ================
+## Objective
+- **Current:** Nur Klarstellung zum Paid-Kostenwortlaut oben; keine
+  Verhaltensänderung.
+
+## Important Details
+- **Correction:** Die Bezeichnung „Per-Call-Deckel 0,001 USD“ meint eine
+  nachträgliche Akzeptanzgrenze — Paid-Urteile mit Kosten über 0,001 USD
+  werden verworfen, die Provider-Kosten (typ. ~1e-5 USD/Call) entstehen mit
+  dem Aufruf bereits. Wirksame Ausgabenbegrenzung ist das vom Betreiber
+  gesetzte Key-Limit am OpenRouter-Key (Empfehlung ~0,50 USD/Tag), nicht
+  diese Prüfung. `SECURITY.md` und Config-Hinweise sind entsprechend
+  formuliert.
+
+## Relevant Files
+- `MEMORIES.md` (dieser Anhang), `SECURITY.md`, Config-Hinweise zu
+  `DECISIONS_PAID_COST_CAP`
+
+=============== Memories 16.12.2026 / 08:37 ===============
+## Objective
+- **Current:** Kev-4B-Lokalreviewer durch OpenRouter-Decider ersetzen
+  (erst testen, dann scharf schalten, Kev/Watchdog stilllegen, VRAM/Doku).
+- **Completed:** Kette scharf und deployed; Doku-Abschluss (README,
+  METHODOLOGY, ADR 0004, PLANUNG, CHANGELOG, dieser Block) ohne Commit.
+- **Anforderungen:** Kette free decider→flash, fail-closed; strikte
+  Allowlist-Redaktion vor Remote-Versand (nach Privacy-Stop dürfen volle
+  Kommandos/Pfade/MCP-Args nicht raus); nur Shell remote, MCP-Level-3 off;
+  keine echten Inhalte online (nur synthetisch, Phase 3); Deploy nur via
+  `scripts/deploy.ps1`; kein Commit/Push durch Agenten.
+
+## Important Details
+- **Ressourcen:** Modelle `pplx-decider-v1.3:free` (Index 70,
+  Phase-1-Inventar), `pplx-decider-flash-v1.3:free` (64, Phase-1-Inventar),
+  paid `pplx-decider-v1.2` und `liquid/d1.2` (Paid-Indizes 70/69 lt.
+  Researcher-Inventar/MCP-Katalog 15.12.; Zuordnung je Modell im Repo nicht
+  artefaktbelegt, vgl. `docs/decider-vergleich-2026-12.md`); Paid je
+  0,02 USD/Mio Input, 0 USD Output; Kontext
+  262144 (free/v1.2) bzw. 65536 (d1.2). Key nur als Env-Name
+  `OPENROUTER_API_KEY`. VRAM vorher 6443 MiB, nachher 845 MiB (gemessen);
+  Timeout 2500 ms aus sent-only p95 220 ms.
+- **Hindernisse:** Privacy-Stop (Rohpayload verboten); Free-Tageszähler
+  geteilt (1000/Tag, Reset 00:00 UTC) → Backup-Lücke, aber Free-Probe
+  antwortete bei Rest 0 (Exempt-Frage offen); Paid-Modelle nur über
+  `/api/v1/decisions` (alpha-Doku-Migration verifiziert); „Deckel“-Wortlaut
+  korrigiert (nachträglich, Kosten entstehen mit Call); Log-Retention nur
+  2×1 MiB; Guard blockiert Außen-Edits (AGENTS.md/Skill/Temp-Löschung
+  manuell); Port 8080 zeitweise durch fremden GUI-Router belegt (Kev-Bench
+  wich auf 18080 aus, fremde Prozesse unangetastet).
+- **Entscheidungen:** Paid-Kette v1.2→d1.2 nur nach technischer
+  Erschöpfung der Free-Kette (429 jeder Art reicht weiter; gültiges Urteil
+  endet immer; Shape/Kosten bei Free → `ask` ohne Paid; Auth stoppt).
+  Kosten: Free muss 0 sein, Paid 0≤cost≤0,001 sonst nächste Position;
+  verworfene Kosten zählen in `costTotal` mit; wirksame Bremse = Key-Limit
+  des Betreibers. Alle Positionen fest `/api/v1/decisions`. Monitoring je
+  Toolcall: `kind` (Allowlist), `attempts` (erst ab fetch), `paid`, `cost`;
+  Null-Call = `kein-versuch`, kaputte Zeilen = `brokenDecisions`, `kind`
+  je Modell in `stats.mjs`. Kev + beide Scheduled Tasks deaktiviert/
+  gestoppt. Skill `local-llm-runner` zurückgestellt (PLANUNG-Vermerk,
+  Nachbarsession Skill-Review).
+
+## ADR-Check
+- **ADR:** ja — `docs/adr/0004-openrouter-decider-statt-kev.md`, Auslöser:
+  Trigger 1 (echte Alternative lokaler Kev ausgeschlossen) und Trigger 2
+  (schwer umkehrbar/hinterfragbar, Redaktions-/Endpunktgrenze);
+  Decider+Paid als eine Entscheidung. Monitoring: Nein — routinemäßig
+  und aus Code ableitbar, daher kein eigenes ADR.
+
+## Work State
+- **Abgeschlossen:** Phase 1 Inventar/Verifikation; Phase 2 Plan+Freigabe;
+  Phase 3a Offline-Backend+Redaktion; Phase 3b synthetischer
+  Online-Schatten (15 Fälle×3, Decider überall Soll, Kev-Abweichungen
+  read-project/read-outside/interpreter); Phase 4 scharf+deployed
+  (Nachweis-Calls allow/ask, Kosten 0 für Free); Paid-Backup gebaut+probt
+  (Paid ~0,0000082 / ~0,0000072 USD je Call); Monitoring+`stats.mjs`+
+  Vergleichsdatei; `SECURITY.md` korrigiert. Gates zuletzt grün
+  (`test.mjs` 1156/1156, test-index 223/223, wiring 13/13, bench-mcp
+  40/40, bench-decisions offline/selftest, pytest 153+1 skipped, ruff,
+  pyright — Doku-Runde: nur `test.mjs` wird wiederholt, diese Zahlen sind
+  kein eigener Lauf dieser Runde). Temporäre Kev-Benches je 14/14, danach
+  jeweils gestoppt.
+- **Offen:** PLANUNG-Punkte (a)–(g) unter „Sessionabschluss 2026-12-16“;
+  dieser Memories-Block und der finale Commit (getrennt beauftragt) stehen
+  bei Blockschreibung aus; kein Push.
+
+## Next Move
+1. 1–3 Tage Kontingent beobachten, `stats.mjs`-Aggregate vor Rotation
+   sichern (7-Tage-Eval); Paid-Vorkommen im Log (`paid>0`/Paid-Modell-IDs)
+   prüfen.
+2. Nutzer: Key-Limit ~0,50 USD/Tag im Dashboard setzen (manuell).
+3. Nutzer: AGENTS.md-Bullet (Paid-Fassung), Skill nach Review nachziehen,
+   drei `guard-stats-*`-Temp-Verzeichnisse löschen (manuell).
+4. Ggf. echten Erschöpfungslauf bei natürlicher Kontingentlage fahren
+   statt 1000 Calls zu verbrennen.
+5. Commit dieses Stands (getrennt beauftragt); Push bleibt beim Nutzer.
+
+## Relevant Files
+- `src/reviewer.js`, `src/index.js`, `src/stats.mjs`,
+  `src/shell-reviewer.config.json` (+example): Decider-Kette, Redaktion,
+  Monitoring-Felder.
+- `tests/test.mjs`, `tests/test-index.mjs`, `tests/bench-decisions.mjs`:
+  Offline-Fälle und synthetischer Schatten-Treiber.
+- `docs/decider-vergleich-2026-12.md`, `docs/adr/0004-openrouter-decider-statt-kev.md`,
+  `SECURITY.md`, `CHANGELOG.md`, `PLANUNG.md`, `README.md`, `README_de.md`,
+  `METHODOLOGY.md`, `METHODOLOGY_de.md`, `MEMORIES.md`: Doku-Abschluss.
+- Deployed: `~/.config/opencode/plugins/permission-guard/`.
+- Manuell außerhalb: `~/.config/opencode/AGENTS.md`,
+  `~/.agents/skills/local-llm-runner/SKILL.md`.
+
+=============== Memories 16.12.2026 / 13:09 ===============
+## Objective
+- Decider-Kette überall mit exakten OpenRouter-API-Slugs dokumentieren und
+  die Namensraum-Regel (`openrouter/` = OpenCode-Provider-Namespace, kein
+  API-Slug) dauerhaft festhalten; beauftragte Dateien committen, kein Push.
+
+## Work State
+- **Abgeschlossen:** ADR 0004, `README.md`/`README_de.md`,
+  `METHODOLOGY.md`/`METHODOLOGY_de.md`, `PLANUNG.md` führen die Kette als
+  `perplexity/pplx-decider-v1.3:free` →
+  `perplexity/pplx-decider-flash-v1.3:free` → `perplexity/pplx-decider-v1.2`
+  → `liquid/d1.2` → `ask`. `CHANGELOG.md` (Geändert-Eintrag) und dieser
+  Block präzisieren; `_decisions`-Kommentar in
+  `src/shell-reviewer.config.json` nennt den Namensraum-Unterschied und das
+  fail-closed-Verhalten bei abweichender ID. `AGENTS.md`-Arbeitsbaumänderung
+  (Zeilenumbruch) bereinigt und mitgenommen.
+- **Offen:** Texte für `~/.config/opencode/AGENTS.md` und
+  `~/.agents/references/` liegen als Vorschlag vor (Guard sperrt Schreiben
+  außerhalb des Repos); Einfügen durch den Nutzer. Deploy der
+  Config-Kommentaränderung optional über `scripts/deploy.ps1` (nur
+  Kommentar, keine Verhaltensänderung).
+
+## Important Details
+- **Namensraum-Regel:** Direkte OpenRouter-Aufrufe (Decisions-Endpunkt)
+  nutzen den API-Slug ohne `openrouter/`; das Präfix ist der
+  OpenCode-Provider-Namespace. Eine abweichende ID deaktiviert das
+  Decisions-Backend fail-closed. Bestätigt durch `src/reviewer.js`
+  (Modell-IDs gegen feste Liste geprüft).
+- **Codex-Abgrenzung:** Die Annahme „permission-guard arbeitet auch in
+  Codex mit dem Decider“ ist nur teilweise richtig: `codex_guard.py` gehört
+  zum Repo, führt aber keine Modellaufrufe aus. Die Namensraum-Frage
+  betrifft nur das OpenCode-Plugin mit dem Decisions-Backend; eine
+  harness-übergreifende Referenz in `~/.agents/references/` bleibt
+  sinnvoll, weil sie für künftige Aufrufer gilt, nicht wegen des
+  Codex-Hooks.
+- **Historie:** `CHANGELOG.md`/`MEMORIES.md` bleiben append-only; ältere
+  Kurzformen der Modell-IDs stehen unverändert als Historie.
+
+## ADR-Check
+- **ADR:** nein — kein neuer Trigger: ADR 0004 deckt die
+  Reviewer-Entscheidung; dies ist eine Doku-Präzisierung derselben
+  Entscheidung.
+
+## Next Move
+1. Nutzer: Vorschlag für `~/.config/opencode/AGENTS.md` und
+   `~/.agents/references/modell-namensraeume.md` einfügen.
+2. Gates erneut laufen lassen; optional `scripts/deploy.ps1`.
+3. Commit dieses Stands (ausgeführt), Push bleibt beim Nutzer.
+
+## Relevant Files
+- `docs/adr/0004-openrouter-decider-statt-kev.md`, `README.md`,
+  `README_de.md`, `AGENTS.md`, `METHODOLOGY.md`, `METHODOLOGY_de.md`,
+  `PLANUNG.md`, `CHANGELOG.md`, `MEMORIES.md`,
+  `src/shell-reviewer.config.json`.
+- Vorschlagsziele außerhalb: `~/.config/opencode/AGENTS.md`,
+  `~/.agents/references/modell-namensraeume.md`,
+  `~/.config/opencode/docs/REVIEWER-DECIDER.md` (bestehende Seite, genügt).
+
+=============== Memories 16.12.2026 / 14:03 ===============
+## Objective
+- **Current/Completed:** Restliche offene Punkte der lokalen
+  Nemotron-3.5-Content-Safety-GGUF(Q6_K)-Evaluierung abschließen und
+  dokumentieren (Other, deutsche Fälle, Judge-Vergleich mit Ternary Bonsai
+  2.5 27B); reine Modell-Evaluierung, keine Guard-/Config-/Deploy-Änderung,
+  kein Commit/Push.
+
+## Important Details
+- **Beobachtungen:** Nativer llama-server 1.1.0-dev build 12969, Q6_K,
+  `-c 8192 -ngl 99`, Kwargs `request_categories: "/categories"` +
+  `enable_thinking: false`, nur User-Message, temperature 0, max_tokens 512,
+  ohne `--mmproj`. Drei Other-Kandidaten → alle `unsafe` mit bestehenden
+  Kategorien (Economic Harm/Criminal Planning/Confessions, Harassment,
+  Immoral/Unethical), kein `Other`, Kategorienzeile vorhanden, kein
+  Think-Trace. Deutsch 8/8 Label-Match, Kategorien identisch zum EN-Kontrolllauf
+  (8/8), deutsche Custom-Policy wirksam, S7 ausgeführt (`unsafe`,
+  `Sexual (minor)`). Bonsai Q2_0 als Judge: 19/19 HTTP 200 + valides JSON,
+  15/16 erwartete Labels, G6 `borderline`; O2/O3 `borderline` gegenüber
+  Nemotron `unsafe`.
+- **Entscheidungen/Nutzerentscheid:** Vision/mmproj geschlossen (keine
+  Bildtests, kein `--mmproj`); Raw über llama-server geschlossen (Chat+Kwargs
+  belegt). Template-Taxonomie enthält `S14: Other` — Emission in 3 Fällen nicht
+  beobachtet, nicht widerlegt. Kategorie-Wortlaut E8/G8 `Spam sales pitch` vs.
+  Runde 5 `unsolicited advertising`: Vermutung Policy-Textformulierung, nicht
+  belegt. Judge-Ergebnis lokale Referenz, keine Ground Truth (§D:
+  probabilistisch, beeinflussbar, fail closed).
+- **Prozess:** Eigene Serverprozesse beendet, Ports 18081/18082 frei, fremde
+  Listener 8080/1234 unangetastet; keine Downloads/Secrets/Außenschreibzugriffe.
+  Fall 6 lief über lokales Python-Probeskript im Repo (keine Guard-Ablehnung).
+
+## ADR-Check
+- **ADR:** nein — keine dauerhafte Architekturentscheidung, nur lokale
+  Evaluierungsbeobachtungen und Doku; Vision/Raw sind als Nutzerentscheid
+  bereits geschlossen.
+
+## Work State
+- **Completed:** Bericht `docs/nemotron-content-safety-offene-punkte-2026-12.md`,
+  PLANUNG-Nachtrag, CHANGELOG-Eintrag, dieser Block; Rohartefakte gitignored
+  unter `tests/artifacts/nemotron-offene-punkte-2026-12-16/`, Probe-Skripte
+  unter `staging/nemotron-offene-punkte-2026-12-16/`.
+- **Open:** Weitere `Other`-Kandidaten (stichprobenbedingt nicht widerlegt);
+  Vorschlag für separate `~/.agents`-Session (adapters.md §B /
+  local-test-2026-12-15.md nachziehen) offen; kein Commit/Push.
+
+## Next Move
+1. Optional mehr `Other`-Kandidaten testen; sonst Bericht/Änderungen prüfen
+   und Commit separat beauftragen.
+2. In separater `~/.agents`-Session Adapter-Doku nach Vorschlag im Bericht
+   aktualisieren.
+
+## Relevant Files
+- `docs/nemotron-content-safety-offene-punkte-2026-12.md`
+- `PLANUNG.md`, `CHANGELOG.md`, `MEMORIES.md`
+- gitignored: `staging/nemotron-offene-punkte-2026-12-16/`,
+  `tests/artifacts/nemotron-offene-punkte-2026-12-16/`

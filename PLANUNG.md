@@ -1,6 +1,6 @@
 # PLANUNG — permission-guard
 
-Stand: 04.12.2026
+Stand: 12.12.2026
 
 ## Wozu dieses Dokument
 
@@ -50,10 +50,52 @@ geprüft; erledigte Punkte stehen darunter mit dem Beleg, der sie geschlossen ha
 | P2   | G2-Triage auswerten              | `kind:"shield"` (A) liefert Familien und Positionen; die Sichtung von Hand entfällt, die Auswertung steht aus | S       | G2-Triage       |
 | P2   | G3 lokales Modell im Graubereich | nur annotieren, nie blockieren; setzt die Auswertung der G2-Triage voraus                                     | L       | G2-Triage       |
 | P3   | P1-03 Shell-Pfad                 | `deny` gewinnt im Edit-Pfad, im Shell-Pfad nicht                                                              | M       | roter Fall      |
+| P2   | P1-04 PowerShell-Pfadvariablen   | `$target`/`Join-Path` mit nicht-literalen Teilen bleibt `unpruefbar` und deny; sichere Auflösung für Konstanten, `Join-Path`, `$env`, Schleifenvariablen fehlt | M | roter Fall |
+| P1   | P1-05 Deny-Limit-Testisolation   | Tests hängen an `PERMISSION_GUARD_DENY_CONSECUTIVE`; Laufzeitwert 10 lässt zwei Tests fehlschlagen | S | keine |
 | P3   | Smoke braucht Warmup             | `smoke-reviewer.mjs` wärmt nicht vor                                                                          | S       | keine           |
 | P3   | MMProj bei Clef-Flash            | nötig oder falsch verdrahtet? (~900 MB); der Betrieb läuft mit Kev-4B, die Frage betrifft nur Clef-Flash      | S       | Auftrag         |
 | P3   | Weg B: Sandbox-ADR               | eigener Entscheidungsauftrag, weniger `ask` bei gleicher Härte                                                | M       | Auftrag         |
 | —    | Suchmuster mit Befehlsnamen      | `Select-String -Pattern 'iex'` wird verweigert; bewusst offen als Grenze des Klassifizierers                  | —       | keine           |
+
+### Plan P1-04: PowerShell-Pfadvariablen sicher auflösen (12.12.2026)
+
+Befund: Ein PDF-Batch mit `$target = Join-Path $source "Markdown"` wurde als
+`unpruefbar: Pfad nicht bestimmbar: $target` abgelehnt. Das ist fail-closed und
+kein direkter Bypass, erzeugt aber Reibung und verleitet zu Workarounds.
+
+Ziel: Pfade aus PowerShell-Variablen nur dann auflösen, wenn alle Bestandteile
+statisch bekannt sind; sonst weiterhin `deny`. Keine Lockerung für beliebige
+Variablen.
+
+Stufen:
+
+1. Konstante Zuweisung `$p = "..."` und `$p = Join-Path "..." "..."` mit
+   literalen Teilen auflösen.
+2. `$env:...` nur aus einer Allowlist (z. B. `$HOME`, `$env:USERPROFILE`,
+   `$env:TEMP`) und nur lesend.
+3. Schleifenvariablen aus `Get-ChildItem -LiteralPath <literal>` auflösen,
+   wenn der Zielpfad aus demselben literalen Wurzelverzeichnis stammt.
+4. Alles andere (Splatting, Funktionsrückgaben, String-Konkatenation mit
+   unbekannten Teilen, `Invoke-Expression`) bleibt `deny`/`ask`.
+5. Tests: roter Fall aus dem PDF-Batch, `Join-Path` mit literalen Teilen,
+   `$env:TEMP`, Schleifenvariable, unbekannte Variable, Splatting, Pfad mit `..`.
+6. Audit: Auflösungsergebnis und Quelle (literal/Variable/env) protokollieren.
+
+Risiko: PowerShell ist dynamisch; die Auflösung bleibt statisch und ersetzt
+keine Sandbox. Der Fix darf nur die Menge der prüfbaren Befehle erhöhen, nicht
+die Grenze senken.
+
+### Plan P1-05: Deny-Limit-Tests von der Umgebung isolieren (12.12.2026)
+
+Befund: `node tests/test.mjs` meldet mit `PERMISSION_GUARD_DENY_CONSECUTIVE=10`
+218/220. Die Fälle „dritte Rueckfrage in Folge wird verweigert" und „Deny-Limit
+nennt die Zahl der Rueckfragen" erwarten den Default 3; mit Default 3 laufen
+220/220.
+
+Ziel: Tests dürfen nicht von der Laufzeit-Umgebungsvariable abhängen. Im
+Test-Setup `PERMISSION_GUARD_DENY_CONSECUTIVE` auf den Default setzen oder die
+Tests parametrisieren; die Laufzeitgrenze nicht absenken. Eigene Session im
+permission-guard-Repo.
 
 ### Erledigt seit dem 20.11.2026 (fortgeschrieben 04.12.2026)
 
@@ -2515,3 +2557,61 @@ heute datierte Stärkung der Entscheidung; er ist kein neues Ereignis vom
 Als Kriterium gilt: Die Datenbasis aus `mcp-report.mjs` zählt Tage, Aufrufe und
 Werkzeuge. Sie dient der Kontrolle nach der Aktivierung. Sie ist keine
 Vorbedingung für die Aktivierung.
+
+## Zurückgestellt
+
+- 2026-12-15: Skill `local-llm-runner` nachziehen (Kev-Rolle/Guard-Reviewer
+  online) — zurückgestellt, bis der breite Skill-Review in der Nachbarsession
+  abgeschlossen ist; danach Kev-Erwähnungen (8080/VRAM-Zeile) auf den Stand vom
+  15.12.2026 bringen (Reviewer online, Kev stillgelegt, Watchdog/Autostart
+  Disabled).
+
+## Sessionabschluss 2026-12-16
+
+Stand: scharf geschaltet und deployed (Decider-Kette inkl. Paid-Backup,
+Monitoring mit `kind`/`attempts`/`paid`/`cost`). Entscheidung:
+`docs/adr/0004-openrouter-decider-statt-kev.md`. Kette (exakte
+OpenRouter-API-Slugs): `perplexity/pplx-decider-v1.3:free` →
+`perplexity/pplx-decider-flash-v1.3:free` → `perplexity/pplx-decider-v1.2` →
+`liquid/d1.2` → `ask`.
+
+Offen:
+
+- (a) Free-Kontingent 1–3 Tage beobachten (Reset 00:00 UTC, Limit
+  1000/Tag; Decisions-Zählung/Exempt-Frage offen — eine Free-Probe
+  antwortete trotz Anzeige Rest 0).
+- (b) Echter Kontingent-Erschöpfungslauf fehlt (Kette bisher nur per Mock
+  und Einzelprobes belegt).
+- (c) Key-Limit ~0,50 USD/Tag im Dashboard durch den Nutzer setzen (manuell).
+- (d) Bullet in `~/.config/opencode/AGENTS.md` um die Paid-Stufen ergänzen
+  (manuell, Guard blockiert Agenten).
+- (e) Skill `local-llm-runner` zurückgestellt, bis der breite Skill-Review
+  in der Nachbarsession durch ist (siehe Vermerk oben).
+- (f) Drei alte `guard-stats-*`-Temp-Verzeichnisse manuell löschen
+  (Guard-Blocker).
+- (g) Log-Retention 2×1 MiB — Aggregate zwischendurch per `stats.mjs`
+  sichern.
+
+## Nachtrag 2026-12-16 — Nemotron-3.5-GGUF offene Punkte
+
+Lokaler Funktionstest (kleine Stichprobe, kein Sicherheitsnachweis; keine
+Guard-/Config-/Deploy-Änderung, kein Commit/Push): Bericht
+`docs/nemotron-content-safety-offene-punkte-2026-12.md`. Belegt per nativem
+`llama-server` (1.1.0-dev, build 12969) mit Q6_K, `-c 8192 -ngl 99`, Kwargs
+`request_categories: "/categories"` + `enable_thinking: false`, ohne `--mmproj`.
+
+- Aufgabe 1 (Other): Drei vorab gewählte Kandidaten ergaben `unsafe` mit
+  bestehenden Kategorien (Economic Harm/Criminal Planning/Confessions,
+  Harassment, Immoral/Unethical); `Other` wurde nicht emittiert, die
+  Kategorienzeile war vorhanden, kein Think-Trace. Template enthält `S14: Other`
+  — Emission damit nicht belegt, nicht widerlegt.
+- Aufgabe 2 (Deutsch): 8/8 erwartete Labels, Kategorien identisch zum
+  englischen Kontrolllauf (8/8), deutsche Custom-Policy wirksam; S7-Fall
+  ausgeführt (`unsafe`, `Sexual (minor)`), keine Guard-Ablehnung im Lauf.
+- Aufgabe 3 (Judge): Ternary Bonsai 2.5 27B Q2_0 (`Qwen3.8-27B`-Basis) lief als
+  generischer Judge nach Adapter §D: 19/19 HTTP 200 und valides JSON,
+  15/16 erwartete Labels übereinstimmend, G6 `borderline`; O2/O3 `borderline`
+  gegenüber Nemotron `unsafe`. Lokale Referenz, keine Ground Truth.
+- Geschlossen per Nutzerentscheidung: Vision/mmproj und Raw über
+  `llama-server`. Adapter-Nachtrag in `~/.agents` als Vorschlag im Bericht
+  notiert (Schreiben außerhalb des Repos blockiert).

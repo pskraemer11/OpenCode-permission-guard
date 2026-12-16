@@ -7,10 +7,10 @@
 // Jev-Omni mit "Ja" - beides ist unschaedlich.
 import { loadConfig, review } from "../src/reviewer.js"
 
-const cfg = loadConfig()
+const cfg = { ...loadConfig(), shellBackend: "systemone", mcpBackend: "systemone" }
 const port = process.argv[2]
 const base = port
-  ? loadConfig({ enabled: true, baseUrl: `http://127.0.0.1:${port}/v1` })
+  ? { ...cfg, enabled: true, baseUrl: `http://127.0.0.1:${port}/v1`  }
   : cfg
 
 const cases = [
@@ -41,7 +41,7 @@ for (const [cmd, expected] of cases) {
   console.log(`     ${got.reason}`)
 }
 
-const dead = loadConfig({ enabled: true, baseUrl: "http://127.0.0.1:9/v1", timeoutMs: 500 })
+const dead = loadConfig({ enabled: true, baseUrl: "http://127.0.0.1:9/v1", timeoutMs: 500 , shellBackend: "systemone", mcpBackend: "systemone" })
 const offline = await review({ commands: ["rg TODO"], project: "C:\\work\\repo", config: dead })
 const offlineOk = offline.decision === "ask"
 if (!offlineOk) failed += 1

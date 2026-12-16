@@ -118,7 +118,7 @@ for (const item of cases) {
 const modelCases = rows.filter((r) => r.item.want === "model")
 let modelChecks = []
 if (withModel) {
-  const config = loadConfig()
+  const config = { ...loadConfig(), mcpBackend: "systemone" }
   if (!config.enabled) {
     console.log("\nEbene 3: Reviewer ist deaktiviert - Modellpruefung uebersprungen.")
   } else {

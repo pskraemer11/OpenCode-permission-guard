@@ -641,6 +641,19 @@ zurück. lev schied schon in der Vormessung aus — 13/14 im MCP-Teil, und
 `move-outside` wurde bei p 0,879 freigegeben — und wurde deshalb nicht
 gegengeprüft.
 
+**Update 15.12.2026 (Produktivwechsel).** Die Auswertung oben ist Historie.
+Am 15.12.2026 wurde der Produktions-Reviewer durch die OpenRouter-Decider-Kette
+(`perplexity/pplx-decider-v1.3:free` →
+`perplexity/pplx-decider-flash-v1.3:free` →
+`perplexity/pplx-decider-v1.2` → `liquid/d1.2` → `ask`, fester Endpunkt
+`/api/v1/decisions`) ersetzt; Paid-Backups laufen nur nach technischer
+Erschöpfung der Free-Kette, mit nachträglicher Akzeptanzgrenze 0,001 USD —
+die wirksame Ausgabenbremse ist das Key-Limit des Betreibers. Das Monitoring
+wurde um `kind`/`attempts`/`paid`/`cost` und die Auswertung in `src/stats.mjs`
+erweitert. Details und Vergleich: `docs/decider-vergleich-2026-12.md`;
+Entscheidung: `docs/adr/0004-openrouter-decider-statt-kev.md`. Der historische
+Text oben bleibt unverändert stehen.
+
 **Betriebsdetails.**
 
 Der Starter übergibt `-b 2048 -ub 2048`. Das gilt nur für

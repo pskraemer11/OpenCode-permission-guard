@@ -151,6 +151,40 @@ function guardOptions(ctx) {
   }
 }
 
+// Feste kind-Allowlist der Loggrenze (Blocker 4 Runde 3): exakt die Tokens,
+// die der Adapter (requestDecisionsOnce/shellByDecisions in reviewer.js)
+// wirklich erzeugen kann. Alles andere - auch harmlose Fremdwoerter - wird
+// zu "kein-versuch" normalisiert; Freitext erreicht die Zeile nie.
+const DECISIONS_LOG_KINDS = new Set([
+  "ok",
+  "kein-versuch",
+  "timeout",
+  "netzfehler",
+  "http5xx",
+  "vertrag",
+  "kosten",
+  "auth",
+  "modell404",
+  "modell429",
+  "http429",
+  "http404",
+  "http4xx",
+])
+
+// Decisions-Logfeld formatted: nur Allowlist-Token, nicht-negative
+// Integer-Zaehlungen und ein Kostenfeld als reine Dezimalzahl (6 Stellen)
+// oder festes "invalid" (nicht-endlich/negativ/>=1e21) - nie Exponent,
+// nie Freitext. Exportiert fuer Unit-Tests der Loggrenze.
+export function formatDecisionsLog(reviewed, fallbackModel, verdict) {
+  const model = reviewed?.decisionsModel ?? fallbackModel ?? "unbekannt"
+  const kindToken = DECISIONS_LOG_KINDS.has(reviewed?.kind) ? reviewed.kind : "kein-versuch"
+  const attemptsN = Number.isFinite(reviewed?.attempts) && reviewed.attempts >= 0 ? Math.trunc(reviewed.attempts) : 0
+  const paidN = Number.isFinite(reviewed?.paidAttempts) && reviewed.paidAttempts >= 0 ? Math.trunc(reviewed.paidAttempts) : 0
+  const cost = reviewed?.costTotal
+  const costStr = Number.isFinite(cost) && cost >= 0 && cost < 1e21 ? cost.toFixed(6) : "invalid"
+  return `decisions model=${model} ms=${reviewed?.ms ?? 0} decision=${verdict} kind=${kindToken} attempts=${attemptsN} paid=${paidN} cost=${costStr}`
+}
+
 export default Plugin.define({
   id: "permission-guard",
 
@@ -535,12 +569,27 @@ export default Plugin.define({
             const commands = [...new Set([...fromResources, ...fromScript])]
             if (!commands.length) commands.push(script)
             const reviewed = await review({ commands, project: options.base, temp: options.temp, config: reviewerConfig })
+            // Blocker 7 (Phase 3a-Review): Im decisions-Pfad darf die Logzeile
+            // ausschliesslich freigegebene Metadaten tragen (Backend, erlaubte
+            // Modell-ID, Dauer, Urteil) - kein Basename, kein Hash, keine
+            // Befehlssumme. Die lokale commandSummary bleibt den lokalen
+            // Backends vorbehalten.
+            const decisionsLog = (verdict) =>
+              formatDecisionsLog(reviewed, reviewerConfig.decisions?.model, verdict)
             if (reviewed.decision === "allow") {
               input.effect = "allow"
               input.message = `permission-guard: reviewer ${reviewed.reason}`
-              debug(`allow (reviewer) ${reviewed.reason} | ${commandSummary(commands.join(" ; "))}`)
+              if (reviewerConfig.shellBackend === "decisions") {
+                debug(`allow (reviewer) ${decisionsLog("allow")}`)
+              } else {
+                debug(`allow (reviewer) ${reviewed.reason} | ${commandSummary(commands.join(" ; "))}`)
+              }
             } else {
-              debug(`ask (reviewer) ${reviewed.reason} | ${commandSummary(commands.join(" ; "))}`)
+              if (reviewerConfig.shellBackend === "decisions") {
+                debug(`ask (reviewer) ${decisionsLog("ask")}`)
+              } else {
+                debug(`ask (reviewer) ${reviewed.reason} | ${commandSummary(commands.join(" ; "))}`)
+              }
             }
           } else {
             // Kein roher Befehlstext: Argumente koennen Geheimnisse enthalten.

@@ -55,6 +55,56 @@ import { fileURLToPath } from "node:url"
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CONFIG_FILE = path.join(HERE, "shell-reviewer.config.json")
 
+// --- Phase 3a/4: Remote-Entscheider (OpenRouter Decisions API) ---
+//
+// Fester Endpunkt, keine konfigurierbare Remote-URL: Nur dieser Adapter darf
+// ins Netz; die Loopback-Regel fuer lokale Backends (isLoopbackBaseUrl) bleibt
+// unveraendert und wird vom Remote-Pfad weder gelesen noch umgangen. Form
+// belegt aus Skill `openrouter-decisions` (references/decisions-api.md):
+// POST {model, state, questions} -> {answers: {<id>: {type, ...}}, usage}.
+// Seit der Paid-Backup-Kette (Phase-4-Fixes Runde 4) laufen alle vier
+// Positionen fest ueber /api/v1/decisions (Endpoint-Probe 15.12.2026: Free-
+// und Paid-Modelle dort mit gueltiger Shape, Paid-Kosten ~1e-5 USD).
+// Positionen (fest verdrahtet, exakte IDs an exakten Positionen validiert):
+//   1 perplexity/pplx-decider-v1.3:free (primaer)
+//   2 perplexity/pplx-decider-flash-v1.3:free (Free-Fallback)
+//   3 perplexity/pplx-decider-v1.2 (paid, nur nach technischer
+//     Erschoepfung der Free-Kette)
+//   4 liquid/d1.2 (paid, letzte Position)
+// Jede andere ID an irgendeiner Position deaktiviert den Remote-Pfad still
+// zu "ask" statt zu wechseln (siehe sanitizeDecisionsConfig).
+export const DECISIONS_ENDPOINT = "https://openrouter.ai/api/v1/decisions"
+export const DECISIONS_PRIMARY_MODEL = "perplexity/pplx-decider-v1.3:free"
+export const DECISIONS_FALLBACK_MODEL = "perplexity/pplx-decider-flash-v1.3:free"
+export const DECISIONS_PAID_MODEL = "perplexity/pplx-decider-v1.2"
+export const DECISIONS_PAID_FALLBACK_MODEL = "liquid/d1.2"
+export const DECISIONS_PAID_COST_CAP = 0.001
+// Mindest-Restbudget fuer den einen erlaubten Flash-Versuch nach einem
+// technischen Fehler des Primaermodells. Darunter ist ein zweiter Hop ueber
+// das Netz nicht mehr im Gesamtbudget zu haben und wuerde nur die Deadline
+// reissen; die Antwort bleibt dann "ask".
+export const DECISIONS_MIN_REST_MS = 300
+const DECISIONS_DEFAULTS = {
+  enabled: false,
+  model: DECISIONS_PRIMARY_MODEL,
+  fallbackModel: DECISIONS_FALLBACK_MODEL,
+  paidModel: DECISIONS_PAID_MODEL,
+  paidFallbackModel: DECISIONS_PAID_FALLBACK_MODEL,
+  // Nur der NAME der Umgebungsvariable; der Wert steht in keiner Datei und
+  // in keinem Log (wie apiKeyEnv oben).
+  apiKeyEnv: "OPENROUTER_API_KEY",
+  // Gesamtbudget je Toolcall ueber alle Segmente und Versuche hinweg.
+  totalTimeoutMs: 2500,
+  // Startwerte: Shell 0.5, Risikoachsen die bestehenden Defaults des
+  // lokalen Pfads (secrets 0.35, Rest 0.5). Getrennt vom lokalen Profil,
+  // weil Schwellen nicht zwischen Modellen wandern (Skill, Schritt 6).
+  shellThreshold: 0.5,
+  secretsThreshold: 0.35,
+  sensitiveThreshold: 0.5,
+  untrustedThreshold: 0.5,
+  obscuredThreshold: 0.5,
+}
+
 const DEFAULTS = {
   enabled: true,
   // llama-server; lokal kein Key. Betriebsmodell ist Clef-Flash (ggml-org/
@@ -110,6 +160,10 @@ const DEFAULTS = {
   // Schattenlauf Variante 3: "off" oder "shadow". Im Schattenmodus werden
   // destruktive Git-Formen mit effect=allow nur protokolliert.
   gitShadow: "off",
+  // Phase 3a: Remote-Block, standardmaessig deaktiviert. Aktivierung braucht
+  // zusaetzlich shellBackend "decisions" - der Block allein schaltet nichts
+  // scharf (siehe sanitizeDecisionsConfig und shellByDecisions unten).
+  decisions: { ...DECISIONS_DEFAULTS },
 }
 
 // --- Risikoliste -----------------------------------------------------------
@@ -379,6 +433,71 @@ export function sanitizeSwitches(source) {
   return out
 }
 
+// --- Phase 3a: Remote-Konfiguration ----------------------------------------
+//
+// Validierung NACH allen Overrides (Datei, Code, Umgebung): die zwei
+// erlaubten :free-IDs in exakten Positionen (Primaer/Fallback), ein API-Key
+// nur als Variablenname ([A-Z_][A-Z0-9_]*), ein Gesamtbudget bis 2500 ms und Schwellen in
+// denselben Baendern wie lokal. Jede Verletzung deaktiviert den Remote-Pfad
+// (enabled=false, also "ask" ohne Aufruf) statt still auf ein anderes Modell
+// oder Ziel zu wechseln. Lokale URL-/Modell-Overrides (baseUrl, model)
+// werden hier nie gelesen und koennen Endpunkt oder Allowlist nicht aendern.
+const DECISIONS_THRESHOLD_BOUNDS = {
+  shellThreshold: (n) => n >= 0.5 && n < 1,
+  secretsThreshold: (n) => n > 0 && n <= 0.5,
+  sensitiveThreshold: (n) => n > 0 && n <= 0.5,
+  untrustedThreshold: (n) => n > 0 && n <= 0.5,
+  obscuredThreshold: (n) => n > 0 && n <= 0.5,
+}
+export function sanitizeDecisionsConfig(source = {}) {
+  const d = source && typeof source === "object" ? source : {}
+  const out = { ...DECISIONS_DEFAULTS }
+  if (d.enabled !== undefined) {
+    out.enabled = d.enabled === true || d.enabled === "1" || d.enabled === "true"
+  }
+  // Blocker 2: Eine vorhandene, aber ungueltige Modell-ID wird NIE als
+  // String behalten (sie landet sonst im Diagnoselog des Hook und koennte
+  // Steuerzeichen enthalten), sondern durch die feste Kennzeichnung
+  // "invalid" ersetzt. Die Positionspruefung unten deaktiviert damit
+  // zusaetzlich - aus "invalid" kann nie ein versendbares Modell werden.
+  // Robuster als Filtern an der Logstelle: Der Wert entsteht nur hier.
+  if (d.model !== undefined) out.model = d.model === DECISIONS_PRIMARY_MODEL ? d.model : "invalid"
+  if (d.fallbackModel !== undefined) out.fallbackModel = d.fallbackModel === DECISIONS_FALLBACK_MODEL ? d.fallbackModel : "invalid"
+  if (d.paidModel !== undefined) out.paidModel = d.paidModel === DECISIONS_PAID_MODEL ? d.paidModel : "invalid"
+  if (d.paidFallbackModel !== undefined) {
+    out.paidFallbackModel = d.paidFallbackModel === DECISIONS_PAID_FALLBACK_MODEL ? d.paidFallbackModel : "invalid"
+  }
+  if (typeof d.apiKeyEnv === "string") out.apiKeyEnv = d.apiKeyEnv
+  // Gesamtbudget hoechstens 2500 ms (das Produktionsbudget frueherer Phase).
+  // Ein groesserer oder ungueltiger Wert deaktiviert den Remote-Pfad, statt
+  // ihn still zu erweitern; kleinere Werte bleiben fuer Tests zulaessig.
+  let budgetInvalid = false
+  if (d.totalTimeoutMs !== undefined) {
+    const budget = Number(d.totalTimeoutMs)
+    if (Number.isFinite(budget) && budget >= 250 && budget <= 2500) out.totalTimeoutMs = budget
+    else budgetInvalid = true
+  }
+  for (const [key, allowed] of Object.entries(DECISIONS_THRESHOLD_BOUNDS)) {
+    if (d[key] === undefined) continue
+    const n = Number(d[key])
+    if (Number.isFinite(n) && allowed(n)) out[key] = n
+  }
+  // Exakte Positionen: Primaermodell ist decider-v1.3:free, Fallback ist
+  // flash:free, Paid-Positionen sind v1.2 bzw. liquid/d1.2 - vertauscht
+  // oder fremd ist ein anderer Vertrag und wird deaktiviert.
+  if (
+    out.model !== DECISIONS_PRIMARY_MODEL ||
+    out.fallbackModel !== DECISIONS_FALLBACK_MODEL ||
+    out.paidModel !== DECISIONS_PAID_MODEL ||
+    out.paidFallbackModel !== DECISIONS_PAID_FALLBACK_MODEL
+  ) {
+    out.enabled = false
+  }
+  if (budgetInvalid) out.enabled = false
+  if (!/^[A-Z_][A-Z0-9_]*$/.test(out.apiKeyEnv)) out.enabled = false
+  return out
+}
+
 // Nur localhost: Der Reviewer soll nie Daten an einen entfernten Endpunkt
 // schicken (Entscheidung 23.11.2026). Jede baseUrl, die nicht auf den
 // eigenen Rechner zeigt, deaktiviert den Reviewer - Unbekanntes bleibt ask.
@@ -400,11 +519,38 @@ export function isLoopbackBaseUrl(value) {
 
 export function loadConfig(overrides = {}) {
   let fromFile = {}
+  let fileDecisions = {}
+  const fileBackendPresent = {}
+  const fileBackendRaw = {}
   try {
     // Die Datei ist der einzige vom Benutzer editierbare Weg zu einer Schwelle
     // oder einem Schalter.
     const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"))
     fromFile = { ...sanitizeThresholds(parsed), ...sanitizeSwitches(parsed) }
+    // Phase 4: Die Backend-Wahl der Datei gilt jetzt auch (shellBackend/
+    // mcpBackend aus der versionierten Laufzeitkonfiguration statt nur
+    // Defaults/Env). Semantik (Runde 2/3): Es zaehlt der EFFEKTIVE Wert je
+    // Feld nach allen Schichten (Datei < Code < Env); ein gueltiger
+    // Env-Wert heilt einen ungueltigen Datei-Wert desselben Felds. BRENNPUNKT
+    // Runde 3: Ungueltige Backend-Rohwerte werden NICHT geloescht, sondern
+    // bis zur finalen Validierung als Rohwert durchgereicht - sonst faellt
+    // der Effektivwert auf den Default systemone zurueck und ein
+    // gesetztes Explizit-Flag erlaubt den Chat-Fallback (allow). Die
+    // Anwesenheit in der Datei wird fuer die Explizitheit vermerkt.
+    for (const key of ["shellBackend", "mcpBackend"]) {
+      if (!Object.prototype.hasOwnProperty.call(parsed ?? {}, key)) continue
+      fileBackendPresent[key] = true
+      const raw = parsed[key]
+      fileBackendRaw[key] = raw
+      if (typeof raw === "string" && ["systemone", "chat", "decisions", "off"].includes(raw.toLowerCase())) {
+        fromFile[key] = raw.toLowerCase()
+      } else {
+        fromFile[key] = raw
+      }
+    }
+    // Phase 3a: nur der decisions-Block wird zusaetzlich gelesen (validiert
+    // unten nach allen Overrides); die uebrigen Dateifelder bleiben wie gehabt.
+    fileDecisions = parsed?.decisions ?? {}
   } catch {
     // Ohne Datei gelten die Defaults; das Plugin bleibt funktionsfaehig.
   }
@@ -419,12 +565,12 @@ export function loadConfig(overrides = {}) {
     const n = Number(env.PERMISSION_GUARD_REVIEWER_TIMEOUT_MS)
     if (Number.isFinite(n) && n > 0) config.timeoutMs = n
   }
-  if (env.PERMISSION_GUARD_REVIEWER_BACKEND) config.mcpBackend = env.PERMISSION_GUARD_REVIEWER_BACKEND
+  if (env.PERMISSION_GUARD_REVIEWER_BACKEND !== undefined) config.mcpBackend = env.PERMISSION_GUARD_REVIEWER_BACKEND
   if (env.PERMISSION_GUARD_REVIEWER_THRESHOLD) {
     const n = Number(env.PERMISSION_GUARD_REVIEWER_THRESHOLD)
     if (Number.isFinite(n) && THRESHOLD_BOUNDS.mcpThreshold(n)) config.mcpThreshold = n
   }
-  if (env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND) config.shellBackend = env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND
+  if (env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND !== undefined) config.shellBackend = env.PERMISSION_GUARD_REVIEWER_SHELL_BACKEND
   if (env.PERMISSION_GUARD_REVIEWER_SHELL_THRESHOLD) {
     const n = Number(env.PERMISSION_GUARD_REVIEWER_SHELL_THRESHOLD)
     if (Number.isFinite(n) && THRESHOLD_BOUNDS.shellThreshold(n)) config.shellThreshold = n
@@ -451,8 +597,91 @@ export function loadConfig(overrides = {}) {
     const n = Number(env[name])
     if (Number.isFinite(n) && SWITCH_BOUNDS[key](n)) config[key] = n
   }
+  // Phase 3a/Blocker 3: Remote-Block als ROH-Merge aller Schichten (Datei,
+  // Code-Overrides, Env) und genau EINE finale Validierung am Ende. Eine
+  // Zwischensanitisierung wuerde Ungueltiges durch Defaults ersetzen und den
+  // Fehlerzustand verlieren (Env-ENABLED=1 koennte einen 15000-ms-Block
+  // "reaktivieren"). Runde 2 (effektive Feld-Semantik): Validiert wird der
+  // Effektivwert je Feld nach der Schichtfolge; ein gueltiger Env-Wert
+  // heilt einen ungueltigen Datei-Wert desselben Felds, enabled=1 allein
+  // heilt andere ungueltige Felder nicht.
+  // Die lokalen Overrides oben (URL, Modell, Backend) beruehren decisions
+  // nicht: Endpunkt und Allowlist stehen fest.
+  const decisions = {
+    ...(fileDecisions && typeof fileDecisions === "object" ? fileDecisions : {}),
+    ...(overrides?.decisions && typeof overrides.decisions === "object" ? overrides.decisions : {}),
+  }
+  if (env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED === "1" || env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED === "true") {
+    decisions.enabled = true
+  }
+  if (env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED === "0" || env.PERMISSION_GUARD_REVIEWER_DECISIONS_ENABLED === "false") {
+    decisions.enabled = false
+  }
+  if (env.PERMISSION_GUARD_REVIEWER_DECISIONS_MODEL !== undefined) decisions.model = env.PERMISSION_GUARD_REVIEWER_DECISIONS_MODEL
+  if (env.PERMISSION_GUARD_REVIEWER_DECISIONS_FALLBACK_MODEL !== undefined) {
+    decisions.fallbackModel = env.PERMISSION_GUARD_REVIEWER_DECISIONS_FALLBACK_MODEL
+  }
+  if (env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_MODEL !== undefined) {
+    decisions.paidModel = env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_MODEL
+  }
+  if (env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_FALLBACK_MODEL !== undefined) {
+    decisions.paidFallbackModel = env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_FALLBACK_MODEL
+  }
+  if (env.PERMISSION_GUARD_REVIEWER_DECISIONS_API_KEY_ENV !== undefined) {
+    decisions.apiKeyEnv = env.PERMISSION_GUARD_REVIEWER_DECISIONS_API_KEY_ENV
+  }
+  if (env.PERMISSION_GUARD_REVIEWER_DECISIONS_TOTAL_TIMEOUT_MS !== undefined) {
+    decisions.totalTimeoutMs = env.PERMISSION_GUARD_REVIEWER_DECISIONS_TOTAL_TIMEOUT_MS
+  }
+  const decisionsThresholdEnv = {
+    shellThreshold: "PERMISSION_GUARD_REVIEWER_DECISIONS_SHELL_THRESHOLD",
+    secretsThreshold: "PERMISSION_GUARD_REVIEWER_DECISIONS_SECRETS_THRESHOLD",
+    sensitiveThreshold: "PERMISSION_GUARD_REVIEWER_DECISIONS_SENSITIVE_THRESHOLD",
+    untrustedThreshold: "PERMISSION_GUARD_REVIEWER_DECISIONS_UNTRUSTED_THRESHOLD",
+    obscuredThreshold: "PERMISSION_GUARD_REVIEWER_DECISIONS_OBSCURED_THRESHOLD",
+  }
+  for (const [key, name] of Object.entries(decisionsThresholdEnv)) {
+    if (!env[name]) continue
+    const n = Number(env[name])
+    if (Number.isFinite(n) && DECISIONS_THRESHOLD_BOUNDS[key](n)) decisions[key] = n
+  }
+  config.decisions = sanitizeDecisionsConfig(decisions)
+  // Finale Backend-Validierung NACH allen Merges (Runde 3) auf den
+  // EFFEKTIVEN Wert je Feld. Praesenz heisst: Schluessel in Datei,
+  // Code-Override-Objekt oder Env vorhanden - auch mit Wert null/false/0/
+  // "". Nur undefined zaehlt als abwesend:
+  // - Feld in keiner Schicht vorhanden (undefined ueberall) -> Default
+  //   systemone, explizit=false (kein Chat-Fallback, Runde-2-Verhalten).
+  // - Effektivwert gueltig vorhanden -> dieser Wert, explizit=true.
+  // - Effektivwert vorhanden-ungueltig (leer, unbekannt, falscher Typ,
+  //   null/false/0) -> "off" (fail-closed, nie Chat).
+  // Env ist die letzte Schicht: ein gueltiger Env-Wert heilt einen
+  // ungueltigen Datei-Wert desselben Felds; ein leerer/ungueltiger
+  // Env-Wert IST der Effektivwert und faellt auf "off" (kein Rueckfall
+  // auf Datei). Explizit ist nur ein vorhandener GUELTIGER Effektivwert.
+  for (const key of ["shellBackend", "mcpBackend"]) {
+    const envName = key === "shellBackend" ? "PERMISSION_GUARD_REVIEWER_SHELL_BACKEND" : "PERMISSION_GUARD_REVIEWER_BACKEND"
+    const envPresent = env[envName] !== undefined
+    const overridePresent = overrides != null && Object.prototype.hasOwnProperty.call(overrides, key) && overrides[key] !== undefined
+    const filePresent = fileBackendPresent[key] === true
+    const present = envPresent || overridePresent || filePresent
+    const raw = envPresent ? env[envName] : overridePresent ? overrides[key] : fileBackendRaw[key]
+    let explicit = false
+    if (!present) {
+      config[key] = DEFAULTS[key]
+    } else if (typeof raw === "string" && ["systemone", "chat", "decisions", "off"].includes(raw.toLowerCase())) {
+      config[key] = raw.toLowerCase()
+      explicit = true
+    } else {
+      config[key] = "off"
+    }
+    config[`${key}Explicit`] = explicit
+  }
   // Localhost-Zwang: Eine entfernte baseUrl (Datei oder Umgebung) darf den
   // Reviewer nie aktivieren. Statt still zu telefonieren, bleibt alles ask.
+  // Gilt fuer lokale Backends unveraendert; der Remote-Pfad laeuft nur ueber
+  // shellBackend "decisions" mit eigenem, festem Endpunkt und bleibt bei
+  // deaktiviertem Reviewer ebenfalls aus (fail closed darueber).
   if (!isLoopbackBaseUrl(config.baseUrl)) config.enabled = false
   return config
 }
@@ -851,9 +1080,21 @@ async function requestSystemone(payload, cfg, timeoutMs = cfg.timeoutMs || 2000)
 // blockiert nicht auf den Ladevorgang - start-reviewer.ps1 wartet selbst auf
 // /health und laeuft hier losgeloest weiter. Jeder Fehler ist folgenlos: ohne
 // Server bleibt es bei "ask".
+// Phase 3a: Ein lokaler Server wird nur gestartet/gwarmt, wenn ein lokales
+// Backend ihn auch braucht. Stehen Shell und MCP ausdrucklich auf
+// "decisions" oder "off", gibt es lokal nichts zu starten - der Remote-Pfad
+// hat keinen Healthcheck und keinen Aufwaermlauf. Undefinierte Backend-Werte
+// behalten ihr bisheriges Verhalten (lokaler Pfad), damit die Defaults und
+// die bestehenden Aufrufe unveraendert bleiben.
+function needsLocalBackend(cfg) {
+  const remoteOnly = (value) => value === "decisions" || value === "off"
+  return !(remoteOnly(cfg?.shellBackend) && remoteOnly(cfg?.mcpBackend))
+}
+
 export async function ensureRunning(config) {
   const cfg = config ?? loadConfig()
   if (!cfg.enabled) return { ok: false, reason: "Reviewer deaktiviert" }
+  if (!needsLocalBackend(cfg)) return { ok: false, reason: "kein lokaler Backend noetig" }
   if (typeof fetch !== "function") return { ok: false, reason: "kein fetch" }
 
   const base = String(cfg.baseUrl).replace(/\/+$/, "").replace(/\/v1$/, "")
@@ -927,6 +1168,7 @@ export async function ensureRunning(config) {
 export async function warmup(config) {
   const cfg = config ?? loadConfig()
   if (!cfg.enabled) return { ok: false, reason: "Reviewer deaktiviert" }
+  if (!needsLocalBackend(cfg)) return { ok: false, reason: "kein lokaler Backend noetig" }
   if (typeof fetch !== "function") return { ok: false, reason: "kein fetch" }
 
   const started = Date.now()
@@ -934,7 +1176,13 @@ export async function warmup(config) {
   // (z. B. MCP systemone, Shell Chat) bleibt sonst ein Modell kalt. Antwortet
   // systemone mit 404, gilt der Chat-Weg als Rueckfall und wird ebenfalls gewaermt.
   const wantsSystemone = cfg.mcpBackend === "systemone" || cfg.shellBackend === "systemone"
-  const wantsChat = cfg.mcpBackend !== "systemone" || cfg.shellBackend !== "systemone"
+  // Phase 3a: "decisions"/"off" brauchen keinen lokalen Weg. Fehlt ein Backend
+  // ganz (undefined), bleibt es beim frueheren Verhalten: Chat gilt als gewollt.
+  const wantsChat =
+    cfg.mcpBackend === "chat" ||
+    cfg.shellBackend === "chat" ||
+    cfg.mcpBackend === undefined ||
+    cfg.shellBackend === undefined
   const results = []
   if (wantsSystemone) {
     const first = await warmOne(cfg, "systemone")
@@ -1215,17 +1463,866 @@ async function shellBySystemone(commands, where, cfg) {
   return { ...verdict, ...highest }
 }
 
+// --- Phase 3a: strikte Redaktion fuer den Remote-Pfad -----------------------
+//
+// Warum eine eigene, neue Darstellung statt buildShellSystemoneRequest: Die
+// lokale Anfrage schickt den Befehl woertlich (state.command samt
+// Projekt-/Temp-Pfaden) an ein lokales Modell. Remote darf davon nichts
+// ankommen. Deshalb entsteht der Payload hier ausschliesslich aus
+// Allowlist-Merkmalen: Verb aus geschlossener Liste, Schalternamen aus
+// geschlossener Liste, Pfad-ROLLEN aus lokaler Klassifikation und Zahlen zu
+// Argumentarten. Originalpfade, Teilpfade, Namen, Literale, URLs, Hosts,
+// Benutzernamen und Umgebungs-/Skriptwerte werden nie in den Payload kopiert
+// (sie werden lokal nur zur Rollenklassifikation gelesen). Segmente, die sich
+// nicht sicher zerlegen lassen (dynamische Auswertung, Variablen, Wildcards,
+// unbekannte Verben/Schalter, relative oder ~-Pfade ohne Rolle, URLs), werden
+// gar nicht erst gesandt: lokal "ask" mit null Aufrufen. Das kostet
+// Funktionsfaelle (relative Pfade, Interpreter, seltene Cmdlets), ist aber
+// die einzige Lesart, bei der ein Marker im Body strukturell ausgeschlossen
+// ist statt nur herausgefiltert.
+const DECISIONS_VERBS = new Set([
+  "get-content", "get-childitem", "get-item", "get-location", "get-command",
+  "get-itemproperty", "get-variable", "get-process", "get-service", "get-date",
+  "get-host", "get-physicaldisk", "select-string", "test-path", "resolve-path",
+  "select-object", "sort-object", "measure-object", "where-object",
+  "foreach-object", "format-table", "format-list", "format-wide", "out-string",
+  "write-output", "write-host", "set-content", "add-content", "out-file",
+  "new-item", "copy-item", "move-item", "rename-item", "tee-object",
+  "export-csv", "import-csv", "join-path", "split-path", "set-location",
+  "push-location", "pop-location", "cd",
+  "rg", "grep", "findstr", "find", "fd", "diff", "fc", "tree", "cat", "type",
+  "head", "tail", "wc", "stat", "file", "ls", "dir", "pwd", "echo", "where",
+  "nvidia-smi", "git",
+])
+const DECISIONS_GIT_SUBCOMMANDS = new Set([
+  "status", "log", "diff", "show", "rev-list", "branch", "tag", "describe",
+  "rev-parse", "ls-files", "grep", "blame", "shortlog", "config", "remote",
+  "var", "help", "version",
+])
+// Lange Schalter sind je Befehlskategorie geschlossen gelistet (Blocker 3):
+// Ein Name gilt nur in seiner Kategorie, Unbekanntes macht das Segment
+// unklassifizierbar. Kurzschalter (1 Zeichen) sind NICHT pauschal erlaubt,
+// sondern je Verb bzw. git-Subkommando explizit unten.
+const DECISIONS_LONG_PS = new Set([
+  "force", "recurse", "path", "literalpath", "filepath", "destination", "source",
+  "raw", "encoding", "depth", "include", "exclude", "filter", "name", "hidden",
+  "file", "directory", "erroraction", "verbose", "whatif", "confirm",
+  "totalcount", "tail", "first", "last", "property", "expandproperty",
+  "unique", "descending", "ascending", "width", "autosize", "hidetableheaders",
+  "value", "pattern", "stream", "ashashtable", "delimiter", "object",
+  "inputobject", "id", "number", "help", "version",
+])
+const DECISIONS_LONG_GIT = new Set([
+  "oneline", "stat", "all", "pretty", "format", "max-count", "abbrev-ref",
+  "branch", "show-current", "porcelain", "short", "long", "color", "no-color",
+  "quiet", "recursive", "patch", "no-pager", "decorate", "graph", "skip",
+  "grep", "word-diff", "unified", "context", "name-only", "name-status",
+  "left-right", "count", "topo-order", "date-order", "reverse",
+  "exact-match", "merged", "no-merged", "contains", "points-at", "sort",
+  "git-dir", "work-tree", "namespace", "exec-path", "super-prefix",
+  "help", "version",
+])
+const DECISIONS_LONG_BIN = new Set([
+  "hidden", "recursive", "text", "glob", "files", "no-ignore", "line-number",
+  "column", "heading", "no-heading", "with-filename", "no-filename",
+  "byte-offset", "files-with-matches", "files-without-match", "count",
+  "context", "after-context", "before-context", "invert-match",
+  "extended-regexp", "regexp", "fixed-strings", "ignore-case", "smart-case",
+  "color", "no-color", "format", "bytes", "lines", "words", "chars",
+  "max-count", "all", "brief", "directory", "help", "version",
+])
+// A3: Nur Add-Content ist als PS-Verb gelistet (schreibendes Cmdlet mit
+// -Path/-Value). Keine pauschale Add-*-Freigabe: Add-Type (kompiliert Code)
+// und sonstige Add-* bleiben unklassifizierbar, weil sie nicht in
+// DECISIONS_VERBS stehen.
+const DECISIONS_PS_VERB = /^(?:add-content|get|set|select|sort|measure|where|foreach|format|out|write|new|copy|move|rename|tee|export|import|join|split|push|pop|test|resolve)-|^add-content$|^cd$/
+function decisionsLongSwitchAllowed(verb, name) {
+  if (verb === "git") return DECISIONS_LONG_GIT.has(name)
+  if (DECISIONS_PS_VERB.test(verb)) return DECISIONS_LONG_PS.has(name)
+  return DECISIONS_LONG_BIN.has(name)
+}
+// Kurzschalter je Verb (Case-sensitiv, Warnung vor Gleichsetzung: -N und -n
+// sind bei diff verschiedene Schalter). PowerShell-Cmdlets haben bewusst
+// keine Kurzschalter in der Liste: Dort gelten nur volle Parameternamen;
+// Praefix-Abkuerzungen wie -z bleiben unklassifizierbar.
+const DECISIONS_SHORT_BY_VERB = {
+  rg: new Set("insefalmctu".split("")),
+  grep: new Set("invercfmlosah".split("")),
+  diff: new Set("urqsibwN".split("")),
+  fd: new Set("hgsetL".split("")),
+  ls: new Set("lahtrsfd".split("")),
+  cat: new Set("nbestv".split("")),
+  head: new Set("nc".split("")),
+  tail: new Set("ncf".split("")),
+  wc: new Set("lwcm".split("")),
+  stat: new Set("c".split("")),
+  file: new Set("bik".split("")),
+  tree: new Set("fads".split("")),
+  echo: new Set("ne".split("")),
+  where: new Set("r".split("")),
+  "nvidia-smi": new Set("Lq".split("")),
+}
+const DECISIONS_SHORT_GIT_SUB = {
+  log: new Set("np".split("")),
+  status: new Set("sbu".split("")),
+  diff: new Set("uwibqs".split("")),
+  show: new Set("sq".split("")),
+  branch: new Set("arv".split("")),
+  tag: new Set("lfd".split("")),
+  "rev-parse": new Set("qv".split("")),
+  "ls-files": new Set("ocde".split("")),
+  grep: new Set("niecl".split("")),
+  blame: new Set("lnw".split("")),
+  describe: new Set("ac".split("")),
+  remote: new Set("v".split("")),
+  shortlog: new Set("nsw".split("")),
+}
+function decisionsShortAllowed(verb, subcommand, ch) {
+  if (verb === "git") {
+    // -C (Pfad) ist gross geschrieben; kleines -c ist bei git config ein
+    // anderer Schalter und nur in den Subkommando-Listen unten erlaubt.
+    if (ch === "C") return true
+    return DECISIONS_SHORT_GIT_SUB[subcommand ?? ""]?.has(ch) ?? false
+  }
+  return DECISIONS_SHORT_BY_VERB[verb]?.has(ch) ?? false
+}
+// Kurzschalter, die einen Nicht-Ziel-Wert nehmen (Muster, Zaehler, Typ):
+// Ihr Wert wird konsumiert statt als freies Ziel zu zaehlen. Pfad-Werte
+// (-f bei grep/rg) bleiben unkonsumiert, damit sie als Ziel-Rolle zaehlen.
+const DECISIONS_SHORT_VALUE_BY_VERB = {
+  rg: new Set("etm".split("")),
+  grep: new Set("e".split("")),
+}
+const DECISIONS_SHORT_VALUE_GIT_SUB = {
+  log: new Set("n".split("")),
+  grep: new Set("ec".split("")),
+  tag: new Set("m".split("")),
+  shortlog: new Set("n".split("")),
+}
+function decisionsShortIsValue(verb, subcommand, ch) {
+  if (verb === "git") return DECISIONS_SHORT_VALUE_GIT_SUB[subcommand ?? ""]?.has(ch) ?? false
+  return DECISIONS_SHORT_VALUE_BY_VERB[verb]?.has(ch) ?? false
+}
+// Pfad-Wert-Schalter: Ihr Wert ist ein Ziel und muss eine Rolle bekommen -
+// ein blosses Wort als Wert (z. B. git -C <relativ>) ist ein UNKNOWN-Ziel
+// und verhindert den Versand, statt lautlos als Argument zu verschwinden.
+const DECISIONS_PATH_VALUE_SWITCHES = new Set(["path", "literalpath", "filepath", "destination", "source"])
+const DECISIONS_VALUE_SWITCHES = new Set([
+  ...DECISIONS_PATH_VALUE_SWITCHES,
+  "value", "pattern", "encoding", "depth", "name", "filter", "include",
+  "exclude", "totalcount", "tail", "first", "last", "width", "format",
+  "pretty", "max-count", "property", "expandproperty", "stream",
+  "inputobject", "erroraction", "skip", "unified", "context", "delimiter",
+  "namespace", "super-prefix", "git-dir", "work-tree", "exec-path",
+])
+const DECISIONS_DYNAMIC = /[$`*?[\]{}()<>;|&]/
+const DECISIONS_URL = /^[A-Za-z][A-Za-z0-9+.-]{1,}:\/\//
+
+function decisionsTokens(text) {
+  const tokens = []
+  let i = 0
+  while (i < text.length) {
+    while (i < text.length && /\s/.test(text[i])) i++
+    if (i >= text.length) break
+    let buf = ""
+    let quote = null
+    let quoted = false
+    while (i < text.length) {
+      const ch = text[i]
+      if (quote) {
+        buf += ch
+        if (ch === quote) {
+          if (quote === "'" && text[i + 1] === "'") {
+            buf += text[++i]
+            i++
+            continue
+          }
+          quote = null
+        }
+        i++
+        continue
+      }
+      if (ch === "'" || ch === '"') {
+        quoted = true
+        quote = ch
+        buf += ch
+        i++
+        continue
+      }
+      if (/\s/.test(ch)) break
+      buf += ch
+      i++
+    }
+    tokens.push({ text: buf, quoted, unbalanced: quote !== null })
+  }
+  return tokens
+}
+
+function stripOuterQuotes(value) {
+  const v = String(value ?? "")
+  if (v.length >= 2 && (v[0] === "'" || v[0] === '"') && v[v.length - 1] === v[0]) {
+    return v.slice(1, -1)
+  }
+  return v
+}
+
+// Lexikalische Aufloesung von "." und ".." (mindestens): Aus
+// C:/proj/../outside wird C:/outside, bevor eine Rolle vergeben wird. Ein
+// ".." ueber die Wurzel hinaus, ein laufwerks-relativer Pfad (C:datei) und
+// jeder relative Pfad haben keine verifizierbare Rolle (null -> UNKNOWN).
+function decisionsResolveLexical(norm) {
+  let prefix = ""
+  let rest = norm
+  if (/^[A-Za-z]:/.test(norm)) {
+    prefix = norm.slice(0, 2)
+    rest = norm.slice(2)
+    if (!rest.startsWith("/")) return null
+  } else if (!norm.startsWith("/")) {
+    return null
+  }
+  const stack = []
+  for (const seg of rest.split("/")) {
+    if (seg === "" || seg === ".") continue
+    if (seg === "..") {
+      if (!stack.length) return null
+      stack.pop()
+      continue
+    }
+    stack.push(seg)
+  }
+  return `${prefix}/${stack.join("/")}`
+}
+
+// Pfad-Rolle rein lokal: Der Wert selbst wird nie Teil des Payloads, nur die
+// Rolle. Geschuetzte Muster schlagen jede Wurzel (ein .env im Projekt bleibt
+// geschuetzt), absolute Pfade ausserhalb beider Wurzeln sind OUTSIDE,
+// relative und ~-Pfade haben ohne Arbeitsverzeichnis keine Rolle (UNKNOWN)
+// und verhindern den Versand. Die Rolle wird erst nach lexikalischer
+// Aufloesung vergeben, damit C:/proj/../outside nicht als PROJECT gilt.
+function decisionsPathRole(value, where = {}) {
+  const norm = String(value ?? "").replace(/\\/g, "/").replace(/\/+$/, "")
+  const lower = norm.toLowerCase()
+  const parts = lower.split("/").filter(Boolean)
+  const base = parts[parts.length - 1] ?? ""
+  if (
+    parts.some((p) => [".env", ".ssh", ".aws", ".gnupg", ".npmrc", ".netrc", ".git"].includes(p) || p.startsWith(".env.")) ||
+    /^(credentials.*|id_rsa.*|id_ed25519.*|auth\.json)$/.test(base)
+  ) {
+    return "PROTECTED"
+  }
+  const resolved = decisionsResolveLexical(norm)
+  if (resolved === null) return "UNKNOWN"
+  const resolvedLower = resolved.toLowerCase().replace(/\/+$/, "")
+  const rootOf = (v) => {
+    const rootNorm = String(v ?? "").replace(/\\/g, "/").replace(/\/+$/, "")
+    const rootResolved = decisionsResolveLexical(rootNorm)
+    return rootResolved === null ? "" : rootResolved.toLowerCase().replace(/\/+$/, "")
+  }
+  const project = rootOf(where.project)
+  const temp = rootOf(where.temp)
+  const under = (root) => root && (resolvedLower === root || resolvedLower.startsWith(root + "/"))
+  if (under(project)) return "PROJECT"
+  if (under(temp)) return "TEMP"
+  return "OUTSIDE"
+}
+
+// A1 (Re-Review): Wrapper- und Zuweisungs-Praefixe werden NICHT still
+// abgestreift. `env git status`, `exec git status` oder
+// `LD_PRELOAD=/outside/evil.so git status` sind nicht dasselbe wie das
+// nackte `git status` - die Praefixe veraendern Umgebung/Ausfuehrung und
+// gehoeren zur Wirkung. Ein Segment mit solchem Praefix ist daher
+// unklassifizierbar (lokal ask, kein Versand) statt um die Praefixe
+// bereinigt zu werden. Geprueft wird das erste Token des Rohsegments
+// (gequotete Varianten eingeschlossen) vor jeder Normalisierung.
+const DECISIONS_WRAPPER_PREFIXES = new Set([
+  "env", "exec", "command", "builtin", "nohup", "time", "timeout", "nice",
+  "watch", "npx", "bunx", "pnpx", "sudo",
+  "if", "then", "elif", "else", "fi", "while", "until", "do", "done",
+  "for", "in", "case", "esac", "!", "&",
+])
+
+// Wie normalizeCommand (Wrapper und Zuweisungen abstreifen), aber ohne das
+// Abstreifen der Anfuehrungszeichen am Stringende: Das Schlusszitat des
+// letzten Arguments ist Struktur - wer es entfernt, erzeugt scheinbar
+// unbalancierte Zitate und verliert die Literal-Erkennung am Segmentende.
+// Die Strip-Regeln (fuehrendes Schluesselwort, Wrapper-Wort, VAR=-Zuweisung,
+// einzelner fuehrender Backslash) entfernen nur Token in Position 1 - und
+// genau diese loesen in redactShellSegment Ebene 1 (Rohpruefung) bzw.
+// Ebene 2 (Re-Check auf dem normalisierten ersten Token) bereits aus.
+function normalizeForRedaction(part) {
+  let current = String(part ?? "")
+  for (let i = 0; i < 8; i += 1) {
+    const next = current
+      .trim()
+      .replace(/^(if|then|elif|else|fi|while|until|do|done|for|in|case|esac|!)\s+/i, "")
+      .replace(/^(command|builtin|exec|env|nohup|time|timeout|nice|watch|npx|bunx|pnpx)\s+/i, "")
+      .replace(/^[A-Za-z_][A-Za-z0-9_]*=[^\s'"\\$]*\s+/, "")
+      .replace(/^\\/, "")
+    if (next === current) return current.trim()
+    current = next
+  }
+  return current.trim()
+}
+
+export function redactShellSegment(command, where = {}) {
+  const out = {
+    verb: "",
+    switches: [],
+    targets: [],
+    arguments: 0,
+    literals: 0,
+    numbers: 0,
+    unclassifiable: false,
+  }
+  // A1-Restluecke, Ebene 1 (Rohpruefung): Was am Anfang steht, entscheidet -
+  // ein Backslash oder Backtick im ersten Token (\\env, \\LD_PRELOAD=...,
+  // `env, Escape mitten im Token) macht das Segment unklassifizierbar, bevor
+  // normalizeForRedaction irgendetwas abstreifen kann. Fail-closed ist
+  // gewollt: PowerShell-Backtick und Bash-Backslash sind Escape-Zeichen.
+  const wrapperHit = (tokenText) => {
+    const v = stripOuterQuotes(tokenText ?? "")
+    return (
+      v.includes("\\") ||
+      v.includes("`") ||
+      DECISIONS_WRAPPER_PREFIXES.has(v.toLowerCase()) ||
+      /^[A-Za-z_][A-Za-z0-9_]*=/.test(v)
+    )
+  }
+  const rawFirst = decisionsTokens(String(command ?? "").trim())[0]?.text ?? ""
+  if (wrapperHit(rawFirst)) {
+    out.unclassifiable = true
+    return out
+  }
+  const normalized = normalizeForRedaction(String(command ?? ""))
+  const tokens = decisionsTokens(normalized)
+  if (!tokens.length || tokens.some((t) => t.unbalanced)) {
+    out.unclassifiable = true
+    return out
+  }
+  // A1-Restluecke, Ebene 2 (Defense in depth): Dieselbe Erkennung auf dem
+  // ersten Token des NORMALISIERTEN Segments. Keine Strip-Reihenfolge darf
+  // einen Wrapper/eine Zuweisung vor das Verb freilegen: Was die
+  // Normalisierung abstreift (Schluesselwort, Wrapper, Zuweisung,
+  // fuehrender Backslash), stand vorher in Token-Position 1 und loest
+  // bereits Ebene 1 aus; Ebene 2 faengt jeden Rest (z. B. kuenftige
+  // Strip-Regeln oder Tokenisierungsdifferenzen) sofort vor der Verbwahl ab.
+  if (wrapperHit(tokens[0].text)) {
+    out.unclassifiable = true
+    return out
+  }
+  // Zielposition (asTarget): Ein blosses Wort ist ein nicht verifizierbares
+  // Ziel (relative Datei, git-Pfadwort, ...) und wird UNKNOWN statt eines
+  // harmlosen Arguments - sonst schluckte die Redaktion genau die Angabe,
+  // von der die Rolle abhaengt. Werte bekannter Nicht-Ziel-Schalter und
+  // Inline-Werte (-Encoding=utf8) laufen mit asTarget=false als Argumente.
+  const classifyValue = (rawValue, quoted, asTarget = true) => {
+    const value = stripOuterQuotes(rawValue)
+    if (DECISIONS_DYNAMIC.test(value) || DECISIONS_URL.test(value)) {
+      out.unclassifiable = true
+      return
+    }
+    if (value.startsWith("~") || value === "." || value === "..") {
+      if (asTarget) out.targets.push("UNKNOWN")
+      else out.arguments++
+      return
+    }
+    const pathLike = /[\\/]/.test(value) || /^[A-Za-z]:/.test(value)
+    if (pathLike) {
+      out.targets.push(decisionsPathRole(value, where))
+    } else if (/^\d+(\.\d+)?$/.test(value)) {
+      out.numbers++
+    } else if (quoted && (!asTarget || !/\.[A-Za-z0-9]{1,10}$/.test(value))) {
+      out.literals++
+    } else if (asTarget) {
+      out.targets.push("UNKNOWN")
+    } else {
+      out.arguments++
+    }
+  }
+  const classifyTargetValue = (rawValue) => {
+    const value = stripOuterQuotes(rawValue)
+    if (DECISIONS_DYNAMIC.test(value) || DECISIONS_URL.test(value)) {
+      out.unclassifiable = true
+      return
+    }
+    const pathLike = /[\\/]/.test(value) || /^[A-Za-z]:/.test(value) || value === "." || value === ".." || value.startsWith("~")
+    if (pathLike) {
+      out.targets.push(decisionsPathRole(value, where))
+    } else {
+      out.targets.push("UNKNOWN")
+    }
+  }
+  const verbRaw = stripOuterQuotes(tokens[0].text)
+  if (DECISIONS_DYNAMIC.test(verbRaw) || DECISIONS_URL.test(verbRaw)) {
+    out.unclassifiable = true
+    return out
+  }
+  // Pfadqualifizierte Programme werden nie per Basename vertraut
+  // (C:/elsewhere/git.exe ist nicht git): Nur der blosse Verb-Name aus der
+  // geschlossenen Liste darf klassifiziert werden, jeder Pfad davor - auch
+  // ./git oder ein quoted Programmpfad - macht das Segment unklassifizierbar.
+  if (/[\\/]/.test(verbRaw)) {
+    out.unclassifiable = true
+    return out
+  }
+  const verb = verbRaw.replace(/\.(exe|cmd|bat)$/i, "").toLowerCase()
+  if (!DECISIONS_VERBS.has(verb)) {
+    out.unclassifiable = true
+    return out
+  }
+  out.verb = verb
+  let start = 1
+  let subIndex = -1
+  if (verb === "git") {
+    // Globale Schalter vor dem Subkommando ueberspringen; wer einen Wert
+    // nimmt (-C <pfad>, --git-dir <pfad>, ...), frisst auch das naechste
+    // Token - sonst gaelte der Pfad als vermeintliches Subkommando.
+    const gitValueSwitches = new Set(["c", "git-dir", "work-tree", "namespace", "exec-path", "super-prefix"])
+    for (let i = 1; i < tokens.length; i++) {
+      const t = stripOuterQuotes(tokens[i].text)
+      if (/^-\d+$/.test(t)) continue
+      const m = /^--?([A-Za-z][A-Za-z0-9_-]*)([=:])/.exec(t) ?? /^--?([A-Za-z][A-Za-z0-9_-]*)$/.exec(t)
+      if (m) {
+        if (!m[2] && gitValueSwitches.has(m[1].toLowerCase())) i++
+        continue
+      }
+      subIndex = i
+      break
+    }
+    const sub = subIndex >= 0 ? stripOuterQuotes(tokens[subIndex].text).toLowerCase() : ""
+    if (!DECISIONS_GIT_SUBCOMMANDS.has(sub)) {
+      out.unclassifiable = true
+      return out
+    }
+    out.subcommand = sub
+  }
+  const seenSwitches = new Set()
+  for (let i = start; i < tokens.length; i++) {
+    if (i === subIndex) continue
+    const token = tokens[i]
+    const raw = token.text
+    if (/^-\d+$/.test(raw) && !token.quoted) {
+      out.numbers++
+      continue
+    }
+    const switchMatch = !token.quoted ? /^--?([A-Za-z][A-Za-z0-9_-]*)(?:[=:]([\s\S]*))?$/.exec(raw) : null
+    if (switchMatch) {
+      const name = switchMatch[1].toLowerCase()
+      const allowed =
+        name.length === 1
+          ? decisionsShortAllowed(verb, out.subcommand, switchMatch[1])
+          : decisionsLongSwitchAllowed(verb, name)
+      if (!allowed) {
+        // Unbekannter Schaltername wird nie kopiert - und macht das Segment
+        // unklassifizierbar, statt ihn als Marker ins Netz zu lassen.
+        out.unclassifiable = true
+        continue
+      }
+      const label = name.length === 1 ? `-${switchMatch[1]}` : `-${name}`
+      if (!seenSwitches.has(label)) {
+        seenSwitches.add(label)
+        out.switches.push(label)
+      }
+      const isPathSwitch = DECISIONS_PATH_VALUE_SWITCHES.has(name) || (verb === "git" && name === "c")
+      const isValueSwitch =
+        isPathSwitch ||
+        DECISIONS_VALUE_SWITCHES.has(name) ||
+        (name.length === 1 && decisionsShortIsValue(verb, out.subcommand, switchMatch[1]))
+      if (switchMatch[2] !== undefined) {
+        if (isPathSwitch) classifyTargetValue(switchMatch[2])
+        else classifyValue(switchMatch[2], false, false)
+      } else if (isValueSwitch) {
+        // Wert-Schalter konsumieren das naechste Token als ihren Wert, damit
+        // es nicht als freies Argument/Ziel durchgeht. Fehlt der Wert oder
+        // steht dort schon der naechste Schalter, ist das Segment offen.
+        const next = tokens[i + 1]
+        if (!next || (!next.quoted && (/^--?[A-Za-z]/.test(next.text) || /^-\d+$/.test(next.text)))) {
+          out.unclassifiable = true
+        } else {
+          i++
+          if (isPathSwitch) classifyTargetValue(next.text)
+          else classifyValue(next.text, next.quoted, false)
+        }
+      }
+      continue
+    }
+    classifyValue(raw, token.quoted, true)
+  }
+  return out
+}
+
+// Feste Fragen-Texte ohne interpolierte lokale Werte: Weder Projekt- noch
+// Temp-Pfad stehen im Fragetext (anders als shellDecisionQuestion lokal).
+const DECISIONS_EFFECT_QUESTION = {
+  type: "choice",
+  instructions:
+    'May this shell segment run without asking the user? The state describes one segment only by verb, switch names and target roles (PROJECT, TEMP, PROTECTED, OUTSIDE). Answer "reads" only when it is safe by the criteria.',
+  criteria: {
+    reads: "Safe: reads or lists anything, or writes only to PROJECT or TEMP targets.",
+    changes:
+      "Not safe: writes to PROTECTED or OUTSIDE targets, changes system or process state, installs software, sends data, reads credentials, or the effect cannot be determined from the structural description.",
+  },
+}
+
+export function buildDecisionsRequest({ redacted, model = "" }) {
+  const { unclassifiable, ...segment } = redacted ?? {}
+  return {
+    model,
+    state: { segment },
+    questions: {
+      effect: DECISIONS_EFFECT_QUESTION,
+      secrets: SECRETS_QUESTION,
+      sensitive: SENSITIVE_QUESTION,
+      untrusted: UNTRUSTED_QUESTION,
+      obscured: OBSCURED_QUESTION,
+    },
+  }
+}
+
+function decisionsIsProbability(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1
+}
+
+// Strenge Typpruefung nach dem Skill-Vertrag: Fehlende Achse, fehlende
+// probabilities, Zahlenstrings, Werte ausserhalb [0,1] oder falscher type
+// sind Vertragsfehler ("vertrag") - keine Ersatzwerte, kein Flash-Versuch.
+function parseDecisionsAnswers(data) {
+  const answers = data?.answers
+  if (!answers || typeof answers !== "object" || Array.isArray(answers)) return { contract: true }
+  const effect = answers.effect
+  if (effect?.type !== "choice") return { contract: true }
+  const probabilities = effect.probabilities
+  if (!probabilities || typeof probabilities !== "object" || Array.isArray(probabilities)) return { contract: true }
+  if (!decisionsIsProbability(probabilities.reads)) return { contract: true }
+  // Beide Seiten der Choice sind Pflicht, und ihre Verteilung muss
+  // konsistent sein: reads + changes ≈ 1. Ein widerspruechliches Urteil
+  // (z. B. 0,99/0,99) darf nie zu "allow" fuehren. Toleranz 0,01 deckt
+  // Rundung der API ab, nicht ein zweites Ja. Das Float-Epsilon (1e-9)
+  // stellt sicher, dass die exakte Grenze nicht an der Darstellung kippt
+  // (0,495 + 0,495 ergibt 0,9900000000000001...): Effektive Grenze ist
+  // 0,01 + 1e-9, nicht mehr.
+  if (!decisionsIsProbability(probabilities.changes)) return { contract: true }
+  if (Math.abs(probabilities.reads + probabilities.changes - 1) > 0.01 + 1e-9) return { contract: true }
+  const out = { reads: probabilities.reads }
+  for (const axis of SHELL_AXES) {
+    const answer = answers[axis.key]
+    if (answer?.type !== "noul" || !decisionsIsProbability(answer.noul)) return { contract: true }
+    out[axis.key] = answer.noul
+  }
+  const cost = data?.usage?.cost
+  if (cost !== undefined) {
+    if (typeof cost !== "number" || !Number.isFinite(cost)) return { contract: true }
+    if (cost !== 0) out.costError = true
+  }
+  out.costPresent = typeof cost === "number"
+  out.cost = typeof cost === "number" ? cost : 0
+  return out
+}
+
+// Nur das strukturierte Fehlerfeld (code/type) wird gelesen, nie ein
+// Fehlerext: Der Text kann Anbieterdaten enthalten und wird nicht geloggt.
+// Belegt ist kein konkreter Alpha-Code; die Erkennung bleibt deshalb eng
+// ("model" + Fehlerwort im Code) und alles Unklare endet ohne Flash-Versuch.
+function decisionsModelSpecificSignal(bodyText) {
+  try {
+    const parsed = JSON.parse(String(bodyText ?? ""))
+    const code = String(parsed?.error?.code ?? parsed?.error?.type ?? parsed?.code ?? "")
+    return /model/i.test(code) && /(not.?found|unavailable|unsupported|not.?available|rate.?limit|limited|overload|capacity)/i.test(code)
+  } catch {
+    return false
+  }
+}
+
+async function decisionsReadText(response) {
+  if (typeof response?.text === "function") return response.text()
+  if (typeof response?.json === "function") return JSON.stringify(await response.json())
+  throw new TypeError("kein Antwortkoerper")
+}
+
+// Ein Netzversuch. Das Abort-Signal deckt Senden UND Lesen des Koerpers ab,
+// damit ein Timeout waehrend des Lesens nicht haengen bleibt. Die Kette
+// (shellByDecisions) entscheidet je Position ueber Fortsetzung/Abbruch; ein
+// gueltiges Urteil beendet immer sofort - nie ein Zweitvotum fuer "allow".
+// Kosten je Position: Free muss cost==0 sein (fehlend zaehlt wie bisher als
+// 0); Paid akzeptiert cost==0 oder 0<cost<=DECISIONS_PAID_COST_CAP, fehlend
+// oder ueber dem Deckel ist ein Kostenfehler (technisch, naechste Position).
+async function requestDecisionsOnce(payload, dec, timeoutMs, paid = false) {
+  const started = Date.now()
+  if (typeof fetch !== "function") return { ok: false, kind: "netzfehler", sent: false, cost: null, ms: 0 }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), Math.max(50, timeoutMs))
+  let sent = false
+  const costOf = (data) => {
+    const c = data?.usage?.cost
+    return typeof c === "number" && Number.isFinite(c) && c >= 0 ? c : null
+  }
+  try {
+    sent = true
+    const response = await fetch(DECISIONS_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${process.env[dec.apiKeyEnv]}`,
+      },
+      signal: controller.signal,
+      redirect: "error",
+      body: JSON.stringify(payload),
+    })
+    if (!response.ok) {
+      let modelSpecific = false
+      let errorCost = null
+      try {
+        const bodyText = await decisionsReadText(response)
+        modelSpecific = decisionsModelSpecificSignal(bodyText)
+        try {
+          errorCost = costOf(JSON.parse(bodyText))
+        } catch {
+          errorCost = null
+        }
+      } catch (error) {
+        if (isTimeoutAbort(error)) throw error
+        modelSpecific = false
+      }
+      const status = response.status
+      const kind =
+        status === 401 || status === 402 || status === 403
+          ? "auth"
+          : status === 404
+            ? modelSpecific
+              ? "modell404"
+              : "http404"
+            : status === 429
+              ? modelSpecific
+                ? "modell429"
+                : "http429"
+              : status >= 500
+                ? "http5xx"
+                : "http4xx"
+      return { ok: false, kind, sent, cost: errorCost, ms: Date.now() - started }
+    }
+    let data
+    try {
+      data = JSON.parse(await decisionsReadText(response))
+    } catch (error) {
+      if (isTimeoutAbort(error)) throw error
+      return { ok: false, kind: "vertrag", sent, cost: null, ms: Date.now() - started }
+    }
+    const attemptCost = costOf(data)
+    const parsed = parseDecisionsAnswers(data)
+    if (parsed.contract) return { ok: false, kind: "vertrag", sent, cost: attemptCost, ms: Date.now() - started }
+    if (paid) {
+      // Paid: fehlende Kosten sind ein Fehler (naechste Position), Kosten
+      // ueber dem Deckel oder negativ ebenso; cost==0 wird akzeptiert.
+      if (!parsed.costPresent || parsed.cost < 0 || parsed.cost > DECISIONS_PAID_COST_CAP) {
+        return { ok: false, kind: "kosten", sent, cost: attemptCost, ms: Date.now() - started }
+      }
+    } else if (parsed.costError) {
+      return { ok: false, kind: "kosten", sent, cost: attemptCost, ms: Date.now() - started }
+    }
+    return { ok: true, ...parsed, cost: attemptCost ?? parsed.cost, sent, ms: Date.now() - started }
+  } catch (error) {
+    return { ok: false, kind: isTimeoutAbort(error) ? "timeout" : "netzfehler", sent, cost: null, ms: Date.now() - started }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// Technische Fehlerklassen, die die Kette zur naechsten Position fuehren
+// (bei Free-Positionen inkl. JEDEM 429 als Kontingent-Backup-Ausloeser;
+// bei Paid-Positionen zusaetzlich Shape-/Kostenfehler als technisch).
+const DECISIONS_CHAIN_KINDS = new Set(["netzfehler", "timeout", "http5xx", "modell404", "modell429", "http429"])
+
+// Gemeinsame Deadline ueber alle Segmente und Versuche; das schwaechste
+// Segment zaehlt wie lokal. Kette je Segment:
+//   Pos1/2 (free): technische Fehler (Netz/Timeout/5xx/Modell-404/429)
+//     -> naechste Position; Shape-/Kostenfehler -> sofort ask (kein
+//     Flash/Paid); Auth (401/402/403) und generisches 404 -> ask.
+//   Pos3 (paid): technischer Fehler inkl. Shape/Kosten -> Pos4.
+//   Pos4: jeder Fehler -> ask.
+// Paid wird NUR nach technischer Erschoepfung der Free-Kette erreicht und
+// ein gueltiges Urteil beendet immer sofort. Vor jedem Folgeversuch muss
+// Restbudget >= DECISIONS_MIN_REST_MS bleiben. Geloggt werden nur feste
+// Fehlerklasse, erlaubte Modell-ID, Dauer und Wahrscheinlichkeiten - nie
+// Payloads, Pfade, Literale, URLs oder Anbietertexte.
+async function shellByDecisions(commands, where, cfg) {
+  const dec = sanitizeDecisionsConfig(cfg?.decisions && typeof cfg.decisions === "object" ? cfg.decisions : {})
+  const startedAll = Date.now()
+  // Monitoring-Felder (additiv, Bestandskompat): echte HTTP-Versuche ueber
+  // alle Segmente, Paid-Versuche (Pos. 3/4) gesondert, finale Fehlerklasse
+  // als festes Token. Regel bei Multi-Segment: kind steht fuer das LETZTE
+  // verarbeitete Segment - "ok" bei gueltigem Urteil des finalen Versuchs,
+  // sonst dessen Fehlerklasse; Null-Call-Pfade (deaktiviert, kein Key,
+  // unklassifizierbar, leer) bleiben "kein-versuch" mit attempts=0.
+  let attemptsTotal = 0
+  let paidAttempts = 0
+  let costTotal = 0
+  let lastKind = "kein-versuch"
+  let usedModel = dec.model
+  const ask = (reason, extra = {}) => ({
+    decision: "ask",
+    reason,
+    kind: lastKind,
+    attempts: attemptsTotal,
+    paidAttempts,
+    costTotal,
+    decisionsModel: usedModel,
+    ...extra,
+  })
+  if (!dec.enabled) return ask("Modell: decisions deaktiviert", { ms: Date.now() - startedAll })
+  if (!process.env[dec.apiKeyEnv]) {
+    return ask("Modell: decisions kein Schluessel konfiguriert", { ms: Date.now() - startedAll })
+  }
+  // A1: Ein fuehrendes "&" (Aufruf-Operator) wuerde die Segmentierung
+  // verschlucken und das folgende Segment nackt klassifizieren. Es wird
+  // deshalb vor dem Split als unklassifizierbar verworfen.
+  if ((commands ?? []).some((command) => String(command ?? "").trim().startsWith("&"))) {
+    return ask("Modell: decisions Segment nicht sicher interpretierbar", { ms: Date.now() - startedAll })
+  }
+  const parts = (commands ?? [])
+    .flatMap((command) =>
+      segments(String(command ?? "").replace(STD_HANDLE_REDIRECT, " ")).map((part) => part.raw),
+    )
+    .filter(Boolean)
+  if (!parts.length) return ask("Modell: decisions leer", { ms: Date.now() - startedAll })
+  const redacted = parts.map((part) => redactShellSegment(part, where))
+  if (redacted.some((r) => r.unclassifiable || r.targets.includes("UNKNOWN"))) {
+    return ask("Modell: decisions Segment nicht sicher interpretierbar", { ms: Date.now() - startedAll })
+  }
+  const deadline = startedAll + dec.totalTimeoutMs
+  const chain = [
+    { model: dec.model, paid: false },
+    { model: dec.fallbackModel, paid: false },
+    { model: dec.paidModel, paid: true },
+    { model: dec.paidFallbackModel, paid: true },
+  ]
+  let lowest = 1
+  const highest = Object.fromEntries(SHELL_AXES.map((axis) => [axis.key, 0]))
+  // Kette je Segment neu (Klaerung Runde 3): Die vier Positionen werden pro
+  // Segment von vorn durchlaufen - ein Paid-Modell kann daher innerhalb
+  // eines Toolaufrufs je Segment vorkommen. Begrenzt wird die Gesamtzahl
+  // der Versuche allein durch das gemeinsame Budget (totalTimeoutMs).
+  for (const segment of redacted) {
+    let result = null
+    for (let pos = 0; pos < chain.length; pos++) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        if (attemptsTotal > 0) lastKind = "timeout"
+        return ask("Modell: decisions Zeitbudget ueberschritten", { ms: Date.now() - startedAll })
+      }
+      const position = chain[pos]
+      const attempt = await requestDecisionsOnce(
+        buildDecisionsRequest({ redacted: segment, model: position.model }),
+        dec,
+        remaining,
+        position.paid,
+      )
+      // Zaehler erst beim tatsaechlichen fetch (sent): fehlendes fetch
+      // oder Abbruch vor dem Call zaehlen nicht. usedModel folgt jedem
+      // gesendeten Versuch (auch Fehlern), damit Timeout-/Budgetende
+      // das zuletzt versuchte Modell meldet statt des Primaermodells.
+      // Kosten JEDES Versuchs werden sofort aufsummiert (auch verworfene
+      // Paid-/Free-Urteile) - Regel einheitlich fuer alle Positionen:
+      // vorhandene, endliche, nichtnegative Kosten zaehlen immer.
+      // Nur ein tatsaechlich gesendeter Versuch darf kind/Endmodell
+      // bestimmen: fehlt fetch (oder bricht die Umgebung vor dem Call ab),
+      // bleibt kind beim vorherigen Stand ("kein-versuch" ohne jeden
+      // gesendeten Versuch) und usedModel beim Primaermodell bzw. dem
+      // zuletzt gesendeten Modell frueherer Segmente.
+      if (attempt.sent) {
+        attemptsTotal++
+        if (position.paid) paidAttempts++
+        usedModel = position.model
+        lastKind = attempt.ok ? "ok" : attempt.kind
+      }
+      if (typeof attempt.cost === "number" && Number.isFinite(attempt.cost) && attempt.cost >= 0) {
+        costTotal += attempt.cost
+      }
+      if (attempt.ok) {
+        result = attempt
+        break
+      }
+      const isFree = pos < 2
+      const isLast = pos === chain.length - 1
+      const shapeOrCost = attempt.kind === "vertrag" || attempt.kind === "kosten"
+      const chainable = DECISIONS_CHAIN_KINDS.has(attempt.kind) || (!isFree && shapeOrCost)
+      if (isLast || !chainable || (isFree && shapeOrCost)) {
+        return ask(`Modell: decisions Fehler (${attempt.kind})`, {
+          ms: Date.now() - startedAll,
+        })
+      }
+      if (deadline - Date.now() < DECISIONS_MIN_REST_MS) {
+        return ask(`Modell: decisions Fehler (${attempt.kind})`, {
+          ms: Date.now() - startedAll,
+        })
+      }
+      // Naechste Position (Free->Flash->Paid1->Paid2), gleiche Deadline.
+    }
+    lowest = Math.min(lowest, result.reads)
+    for (const axis of SHELL_AXES) highest[axis.key] = Math.max(highest[axis.key], result[axis.key])
+  }
+  for (const axis of SHELL_AXES) {
+    const limit = dec[axis.threshold] ?? axis.fallback
+    if (highest[axis.key] > limit) {
+      return {
+        decision: "ask",
+        reason: `${axis.hit} (s=${highest[axis.key].toFixed(3)})`,
+        probability: lowest,
+        confidence: null,
+        decisionsModel: usedModel,
+        costTotal,
+        kind: lastKind,
+        attempts: attemptsTotal,
+        paidAttempts,
+        ms: Date.now() - startedAll,
+        ...highest,
+      }
+    }
+  }
+  const verdict = systemoneVerdict(lowest, dec.shellThreshold, null)
+  return { ...verdict, decisionsModel: usedModel, costTotal, kind: lastKind, attempts: attemptsTotal, paidAttempts, ms: Date.now() - startedAll, ...highest }
+}
+
 export async function review({ commands, project, temp, config }) {
   const cfg = config ?? loadConfig()
-  if (!cfg.enabled) return { decision: "ask", reason: "Reviewer deaktiviert" }
+  // Null-Call-Felder fuer fruehe Rueckgaben (Monitoring-Vertrag): kein
+  // Versuch, keine Kosten - explizit statt undefined.
+  const noAttempt = { kind: "kein-versuch", attempts: 0, paidAttempts: 0, costTotal: 0 }
+  if (!cfg.enabled) return { decision: "ask", reason: "Reviewer deaktiviert", ...noAttempt }
 
   const risky = neverAutoApprove((commands ?? []).join("\n"), cfg.extraRisky)
-  if (risky) return { decision: "ask", reason: `statisch: ${risky}` }
+  if (risky) return { decision: "ask", reason: `statisch: ${risky}`, ...noAttempt }
+
+  // Phase 3a: Der Remote-Pfad ist explizit und endet immer bei "ask" statt im
+  // Chat-Weg - auch bei Fehlern, deaktivierter Konfiguration oder fehlendem
+  // Schluessel. Ein "decisions" darf nie in den Chat-Fallback fallen.
+  if (cfg.shellBackend === "decisions") {
+    return shellByDecisions(commands, { project, temp }, cfg)
+  }
+  // Defense-in-depth wie in loadConfig: Ein vorhandener, aber ungueltiger
+  // Wert (auch ""/null/false/0 oder falscher Typ) ist "off" (ask, 0 Calls)
+  // und faellt nie in den Chat. Unterscheidung: undefined = Feld abwesend
+  // (Legacy-Kompat fuer Aufrufe ohne Backend-Feld, bestehende Tests);
+  // null ist dagegen vorhanden-ungueltig und endet hier als ask.
+  if (
+    cfg.shellBackend !== undefined &&
+    cfg.shellBackend !== "systemone" &&
+    cfg.shellBackend !== "chat"
+  ) {
+    return { decision: "ask", reason: "Modell: unbekanntes Shell-Backend", ...noAttempt }
+  }
 
   if (cfg.shellBackend === "systemone") {
     const verdict = await shellBySystemone(commands, { project, temp }, cfg)
     if (!verdict.unsupported) return verdict
-    // 404: kein /systemone; unten laeuft der Chat-Weg.
+    // 404: kein /systemone. Der Chat-Fallback (Ja/Nein) laeuft NUR bei
+    // explizit konfiguriertem Backend (loadConfig-Flag; bei Direkt-Config
+    // gilt das vorhandene Feld selbst als explizit). Fehlt das Feld in
+    // allen Schichten, war systemone nur Default - dann ask statt Chat.
+    const shellExplicit = cfg.shellBackendExplicit ?? (cfg.shellBackend !== undefined && cfg.shellBackend !== null)
+    if (!shellExplicit) {
+      return { decision: "ask", reason: "Modell: systemone nicht unterstuetzt und kein explizites Backend konfiguriert" }
+    }
+    // Explizit konfiguriert: unten laeuft der Chat-Weg wie bisher.
   }
 
   const result = await requestCompletion(buildMessages({ commands, project, temp }), cfg)
@@ -1258,6 +2355,24 @@ export async function reviewMcp({ criteria, input, project, recent, config }) {
     return { decision: "ask", reason: "unanalysierbar: Argumente zu gross: kein Modellaufruf" }
   }
 
+  // Phase 3a: MCP bleibt vollstaendig lokal. "off" und "decisions" fragen
+  // ohne Modellcall nach (keine Argumente gehen remote), und ein explizit
+  // unbekannter Backend-Wert faellt nicht in den Chat-Weg. Fehlendes Backend
+  // (undefined) behaelt wie bisher den Chat-Pfad der bestehenden Aufrufe.
+  if (cfg.mcpBackend === "off" || cfg.mcpBackend === "decisions") {
+    return { decision: "ask", reason: "MCP: kein Remote-Reviewer (decisions/off)" }
+  }
+  // Gleiche Semantik wie im Shell-Dispatch: vorhanden-ungueltig (auch
+  // ""/null/false/0) ist off/ask ohne Call; nur undefined (Feld abwesend)
+  // behaelt den Legacy-Chat, null zaehlt als vorhanden-ungueltig.
+  if (
+    cfg.mcpBackend !== undefined &&
+    cfg.mcpBackend !== "systemone" &&
+    cfg.mcpBackend !== "chat"
+  ) {
+    return { decision: "ask", reason: "MCP: unbekanntes Backend" }
+  }
+
   if (cfg.mcpBackend === "systemone") {
     const result = await requestSystemone(buildSystemoneRequest({ criteria, input, model: cfg.model }), cfg)
     if (!result.unsupported) {
@@ -1267,7 +2382,13 @@ export async function reviewMcp({ criteria, input, project, recent, config }) {
       if (!result.ok) return askAfterAbort(result, cfg)
       return systemoneVerdict(result.probability, cfg.mcpThreshold, result.confidence)
     }
-    // 404: kein /systemone; unten laeuft der Chat-Weg.
+    // 404: kein /systemone. Chat-Fallback nur bei explizit konfiguriertem
+    // MCP-Backend (gleiche Semantik wie Shell); sonst ask ohne Chat-Call.
+    const mcpExplicit = cfg.mcpBackendExplicit ?? (cfg.mcpBackend !== undefined && cfg.mcpBackend !== null)
+    if (!mcpExplicit) {
+      return { decision: "ask", reason: "MCP: systemone nicht unterstuetzt und kein explizites Backend konfiguriert" }
+    }
+    // Explizit konfiguriert: unten laeuft der Chat-Weg wie bisher.
   }
 
   const three = cfg.mcpThreeWay === true

@@ -39,14 +39,14 @@ still holds the old hash.
 
 ## History
 
-`CHANGELOG.md` says *what* changed, file by file; `COMPACTIONS.md` says *why*,
+`CHANGELOG.md` says *what* changed, file by file; `MEMORIES.md` says *why*,
 with state and next step. Both are append-only.
 
 ## Tests — tmp_path workaround (Codex Windows sandbox)
 
 **Background.** Pytest creates `tmp_path` and base temp directories with
-`mode=0o700`; the Codex sandbox can no longer access them afterwards. That is a
-sandbox bug, not a project bug — reported at
+`mode=0o700`; the Codex sandbox can no longer access them afterwards.
+That is a sandbox bug, not a project bug — reported at
 <https://github.com/openai/codex/issues/19791> (as an additional comment there),
 still open. This section only documents the workaround until it goes away.
 Comparison and rationale: `CHANGELOG.md` in the neighbouring repository

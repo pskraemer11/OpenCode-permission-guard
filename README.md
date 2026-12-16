@@ -4,21 +4,28 @@
 
 The OpenCode harness, unlike ChatGPT/Codex, ships no sandbox that protects the
 operating system and forbidden paths — and running it inside a VM or container
-costs a lot of resources. So I built a permission guard for OpenCode that consists
-of three layers:
+costs a lot of resources (and has other drawbacks). So I built a permission guard
+for OpenCode that consists of three layers:
 
-1. A large, statically defined `permissions` block in
+1. Extensive statically defined rules as a `permissions` block in
    `~/.config/opencode/opencode.jsonc`.
-2. Checks that inspect shell and MCP calls.
-3. A local LLM as reviewer for doubtful cases — the dynamic layer.
+2. Checks that inspect running shell and MCP calls.
+3. An LLM reviewer for the remaining `ask` cases — the dynamic layer (productive
+   default: the OpenRouter `decisions` backend, then no local server is needed;
+   alternatively local decision models such as KEV-4B via the `systemone` backend
+   as a manual/legacy choice).
 
-Static rules have one advantage: they are mandatory and not a matter of the
-model's judgement. And one drawback: they match only the first word of a command.
-Real agent calls often start with `cd`, a variable or a pipe — the rule does not
-apply, and the prompt is back. This guard reads the whole command: it allows what
-provably only reads or only writes inside the project, refuses what it cannot
-prove, and asks a local decision model for the grey zone. No sandbox — but no
-blind approvals either.
+This scheme also protects against destructive commands inside your own working
+area (`rm -r`), which a sandbox does not cover.
+
+Static rules have one advantage here: they are mandatory and not a matter of the
+model's judgement. The drawback: especially for shell rules they match only the
+first word of a command. Real agent calls often start with `cd`, a variable or a
+pipe — the rule does not apply, and the prompt is back. This guard reads the whole
+command: it allows what provably only reads or only writes inside the project,
+refuses what it cannot prove, and asks the reviewer for the grey zone (productive:
+the OpenRouter decider chain).
+No sandbox — but no blind approvals either.
 
 ## Workflow
 
@@ -44,7 +51,7 @@ Agent: shell command or MCP call
         └─ not classifiable
              │
              ▼
-3  Local model (reviewer)
+3  Reviewer (decisions remote; local model only for systemone/chat)
         ├─ "works only inside the project folder" ────────────▶ allow
         └─ no / timeout / error ──────────────────────────────▶ ask the user
 ```
@@ -92,8 +99,11 @@ cd "$HOME/Python-Projekte/permission-guard"
 ```
 
 Neither deploy script deploys when `node tests/test.mjs`,
-`node tests/bench-mcp.mjs` or `python -m pytest tests -q` fails, and both report
-every byte difference between source and runtime. The guard asks once for the
+`node tests/bench-mcp.mjs` or `python -m pytest tests -q` fails. Deploy
+compares/reports byte differences between source and runtime for the listed
+files; Windows (`deploy.ps1`) also copies and SHA256-compares the versioned
+active configuration, while POSIX (`deploy.sh`) compares only its FILES and CODEX_FILES lists —
+a preserved, differing target configuration is not reported (exception). The guard asks once for the
 deploy call itself — `pwsh -File <project>\scripts\deploy.ps1` with at most
 `-Check`/`-SkipTests` — when the script content matches the SHA256 pinned in
 `src/guard.js` (`DEPLOY_SCRIPT_SHA256`); it never allows it. Every change to
@@ -117,10 +127,27 @@ paths (`/mnt/c/Users/<name>/...` in WSL, `/c/Users/<name>/...` in Git Bash).
 
 ## Operation
 
-Without a running server everything stays at `ask`. Endpoint, model, grammar and
-timeout are in `shell-reviewer.config.json` (created from
-`shell-reviewer.config.example.json` during deploy, never overwritten
-afterwards):
+For the local backends (`systemone`/`chat`) everything stays at `ask` without a
+running loopback server; the productive `decisions` backend needs no local
+server (see the update below). Endpoint, model, grammar and timeout are in
+`shell-reviewer.config.json`. Windows (`scripts/deploy.ps1`): the versioned
+`src/shell-reviewer.config.json` is copied to the runtime on every deploy —
+version changes there and deploy. POSIX (`scripts/deploy.sh`): an existing
+target configuration is preserved and never overwritten; the example template
+is copied only when no target configuration exists yet. The example template
+is a safe pattern (`systemone`, `decisions` disabled), not the live
+configuration.
+
+**Update 16.12.2026 — two modes.** The productive default is the `decisions`
+backend (OpenRouter, fixed endpoint `/api/v1/decisions`): chain
+`perplexity/pplx-decider-v1.3:free` →
+`perplexity/pplx-decider-flash-v1.3:free` → `perplexity/pplx-decider-v1.2` →
+`liquid/d1.2` → `ask`. Only redacted structure is sent
+(verb, switch names, path roles PROJECT/TEMP/PROTECTED/OUTSIDE); MCP level 3
+is off and no local server is needed. The local backends `systemone`/`chat`
+(loopback-only, enforced) remain as a manual/legacy choice — the table below
+describes that local mode, and the `start-reviewer.ps1` example below is
+optional local operation, not the production assumption:
 
 | Field        | Meaning                                                                                     |
 | ------------ | ------------------------------------------------------------------------------------------- |
@@ -133,9 +160,10 @@ afterwards):
 | `gitShadow`  | `off` or `shadow`; in shadow mode destructive Git forms with `effect=allow` are only logged |
 | `extraRisky` | project-specific patterns that are never allowed                                            |
 
-A non-localhost `baseUrl` (file or environment) disables the reviewer instead
-of being called; everything then stays at `ask`. `ask` is a prompt, not a
-block: confirming it frees the action.
+A non-localhost `baseUrl` (file or environment) disables the local backends
+instead of being called; everything then stays at `ask`. This loopback rule
+applies to the local backends only — the `decisions` backend uses its fixed
+endpoint above. `ask` is a prompt, not a block: confirming it frees the action.
 
 Overridable via environment: `PERMISSION_GUARD_REVIEWER` (`0`/`1`), `_URL`,
 `_MODEL`, `_KEY_ENV`, `_TIMEOUT_MS`, `_BACKEND` (`mcpBackend`),
@@ -275,6 +303,6 @@ are private on POSIX (0700/0600).
 | `METHODOLOGY_de.md`                       | the same in German                                           |
 | `PLANUNG.md`                              | state, measurement series, dated decisions (German)          |
 | `CHANGELOG.md`                            | file-by-file changes (German)                                |
-| `COMPACTIONS.md`                          | why something was decided the way it was (German)            |
+| `MEMORIES.md`                             | why something was decided the way it was (German)            |
 | `docs/adr/0002-reviewer-und-sandbox.md`   | reviewer and sandbox compared (German)                       |
 | `docs/opencode.permissions.example.jsonc` | excerpt of the static rules that interact with the guard     |

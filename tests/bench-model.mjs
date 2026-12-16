@@ -46,7 +46,7 @@ function loadCases() {
 }
 
 const cases = loadCases()
-const config = loadConfig()
+const config = { ...loadConfig(), mcpBackend: "systemone" }
 if (!config.enabled) {
   console.error("bench-model: Reviewer ist deaktiviert (shell-reviewer.config.json).")
   process.exit(1)
