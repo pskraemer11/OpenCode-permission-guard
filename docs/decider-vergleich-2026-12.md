@@ -10,13 +10,17 @@ diese Datei neu gemessen.
 
 ## 1. Modelle, Preise, Indizes (Katalogstand 15.12.)
 
-| Position          | Modell                                    | Preis                                            | Kontext | Index (Inventar)                                                                             |
-| ----------------- | ----------------------------------------- | ------------------------------------------------ | ------- | -------------------------------------------------------------------------------------------- |
-| 1 (primaer, free) | `perplexity/pplx-decider-v1.3:free`       | 0 (Free-Tier)                                    | 262144  | 70 (Phase-1-Inventar)                                                                        |
-| 2 (free)          | `perplexity/pplx-decider-flash-v1.3:free` | 0 (Free-Tier)                                    | 262144  | 64 (Phase-1-Inventar)                                                                        |
-| 3 (paid)          | `perplexity/pplx-decider-v1.2`            | \$0.02/Mio Input, \$0 Output, kein Request-Preis | 262144  | Paid-Indizes 70/69 lt. Researcher-Inventar 15.12. (Zuordnung je Modell nicht artefaktbelegt) |
-| 4 (paid)          | `liquid/d1.2`                             | \$0.02/Mio Input, \$0 Output, kein Request-Preis | 65536   | s. o.                                                                                        |
-| —                 | `d1.3-ultra` (optional)                   | keine Daten in den Artefakten; nicht verwendet   | —       | —                                                                                            |
+| Position      | Modell                                    | Preis                         | Kontext | Index (Inventar)                                       |
+| ------------- | ----------------------------------------- | ----------------------------- | ------- | ------------------------------------------------------ |
+| 1 (primaer,   | `perplexity/pplx-decider-v1.3:free`       | 0 (Free-Tier)                 | 262144  | 70 (Phase-1-Inventar)                                  |
+| free)         |                                           |                               |         |                                                        |
+| 2 (free)      | `perplexity/pplx-decider-flash-v1.3:free` | 0 (Free-Tier)                 | 262144  | 64 (Phase-1-Inventar)                                  |
+| 3 (paid)      | `perplexity/pplx-decider-v1.2`            | \$0.02/Mio Input, \$0 Output, | 262144  | Paid-Indizes 70/69 lt. Researcher-Inventar 15.12.      |
+| ↳             |                                           | kein Request-Preis            |         | (Zuordnung je Modell nicht artefaktbelegt)             |
+| 4 (paid)      | `liquid/d1.2`                             | \$0.02/Mio Input, \$0 Output, | 65536   | s. o.                                                  |
+| ↳             |                                           | kein Request-Preis            |         |                                                        |
+| —             | `d1.3-ultra` (optional)                   | keine Daten in den            | —       | —                                                      |
+| ↳             |                                           | Artefakten; nicht verwendet   |         |                                                        |
 
 Preise/Indizes der Paid-Positionen stammen aus dem Researcher-Inventar zur
 Aufgabenstellung (MCP-Katalog, 15.12.), nicht aus einer Logdatei; die
