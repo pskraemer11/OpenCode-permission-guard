@@ -4,23 +4,28 @@
 
 The OpenCode harness, unlike ChatGPT/Codex, ships no sandbox that protects the
 operating system and forbidden paths — and running it inside a VM or container
-costs a lot of resources. So I built a permission guard for OpenCode that consists
-of three layers:
+costs a lot of resources (and has other drawbacks). So I built a permission guard
+for OpenCode that consists of three layers:
 
-1. A large, statically defined `permissions` block in
+1. Extensive statically defined rules as a `permissions` block in
    `~/.config/opencode/opencode.jsonc`.
-2. Checks that inspect shell and MCP calls.
-3. A reviewer for doubtful cases — the dynamic layer (productive default: the
-   OpenRouter `decisions` backend, no local server needed; the local backends
-   `systemone`/`chat` remain a manual/legacy choice).
+2. Checks that inspect running shell and MCP calls.
+3. An LLM reviewer for the remaining `ask` cases — the dynamic layer (productive
+   default: the OpenRouter `decisions` backend, then no local server is needed;
+   alternatively local decision models such as KEV-4B via the `systemone` backend
+   as a manual/legacy choice).
 
-Static rules have one advantage: they are mandatory and not a matter of the
-model's judgement. And one drawback: they match only the first word of a command.
-Real agent calls often start with `cd`, a variable or a pipe — the rule does not
-apply, and the prompt is back. This guard reads the whole command: it allows what
-provably only reads or only writes inside the project, refuses what it cannot
-prove, and asks the reviewer for the grey zone (productive: the OpenRouter
-decider chain). No sandbox — but no blind approvals either.
+This scheme also protects against destructive commands inside your own working
+area (`rm -r`), which a sandbox does not cover.
+
+Static rules have one advantage here: they are mandatory and not a matter of the
+model's judgement. The drawback: especially for shell rules they match only the
+first word of a command. Real agent calls often start with `cd`, a variable or a
+pipe — the rule does not apply, and the prompt is back. This guard reads the whole
+command: it allows what provably only reads or only writes inside the project,
+refuses what it cannot prove, and asks the reviewer for the grey zone (productive:
+the OpenRouter decider chain).
+No sandbox — but no blind approvals either.
 
 ## Workflow
 

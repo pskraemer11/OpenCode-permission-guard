@@ -4,23 +4,26 @@
 
 Da die OpenCode-Harness-App im Gegensatz zu ChatGPT/Codex keine Sandbox mitbringt,
 um das Betriebssystem und verbotene Pfade zu schützen, und andererseits die
-Integration in eine VM-Umgebung oder Container viel Ressourcen verbraucht, habe ich
-einen Permission-Guard für OpenCode entwickelt, der aus drei Ebenen besteht:
+Integration in eine VM-Umgebung oder Container viel Ressourcen verbraucht (und andere Nachteile hat),
+habe ich einen Permission-Guard für OpenCode entwickelt, der aus drei Ebenen besteht:
 
-1. Statisch festgelegt sind umfangreiche `permissions` in der `~/.config/opencode/opencode.jsonc`.
-2. Des Weiteren gibt es Prüfschritte, welche die Shell- und MCP-Befehle prüfen.
-3. Für Zweifelsfälle gibt es einen Reviewer — die dynamische Ebene
-   (Produktiv-Default: das OpenRouter-`decisions`-Backend, kein lokaler Server
-   nötig; die lokalen Backends `systemone`/`chat` bleiben manuelle/legacy-Wahl).
+1. Umfangreiche statisch festgelegte Regeln als `permissions` in der `~/.config/opencode/opencode.jsonc`.
+2. Prüfschritte, welche laufende Shell- und MCP-Befehle prüfen.
+3. Für verbleibende Fälle `ask` gibt es einen LLM-Reviewer — die dynamische Ebene
+   (Produktiv-Default: das OpenRouter-`decisions`-Backend, dann kein lokaler Server
+   nötig; alternativ: lokale Decision-Modelle wie KEV-4B mit Backends per `systemone`
+   als manuelle/legacy-Wahl).
 
-Statische Regeln haben den Vorteil: sie sind zwingend und nicht Ermessenssache des LLM.
-Aber der Nachteil: sie treffen nur das erste Wort eines Befehls. Echte Agentenaufrufe
+Diese Systematik schützt auch vor destruktiven Befehlen im eigenen Arbeitsbereich (rm -r), den eine Sandbox nicht schützt.
+
+Statische Regeln haben dabei den Vorteil: sie sind zwingend und nicht Ermessenssache des LLM.
+Der Nachteil: Besonders bei shell-Regeln treffen sie nur das erste Wort eines Befehls. Echte Agentenaufrufe
 beginnen oft mit `cd`, einer Variablen oder einer Pipe — die statische Regel greift dann nicht,
 und die Rückfrage kommt zum Nutzer wieder.
 Dieser Guard liest den ganzen Befehl: Er erlaubt, was nachweislich nur liest oder nur im Projekt
 schreibt, verweigert, was sich nicht beweisen lässt, und fragt für die Grauzone
-den Reviewer (produktiv: die OpenRouter-Decider-Kette). Keine Sandbox — aber
-auch keine blinden Freigaben.
+den Reviewer (produktiv: die OpenRouter-Decider-Kette).
+Keine Sandbox — aber auch keine blinden Freigaben.
 
 ## Workflow
 
