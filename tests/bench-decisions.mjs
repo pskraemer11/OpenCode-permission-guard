@@ -790,8 +790,8 @@ async function main() {
   }
   if (!process.env[deciderDecisions.apiKeyEnv]) {
     console.error(
-      `bench-decisions: Umgebungsvariable ${deciderDecisions.apiKeyEnv} fehlt. ` +
-        `Online-Teil abgebrochen, nichts gesendet.`,
+      "bench-decisions: benoetigte Umgebungsvariable fuer den API-Key fehlt " +
+        "(Name in decisions.apiKeyEnv). Online-Teil abgebrochen, nichts gesendet.",
     )
     process.exit(2)
   }
