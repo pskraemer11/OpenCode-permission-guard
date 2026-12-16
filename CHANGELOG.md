@@ -8,6 +8,13 @@ Alle wichtigen Änderungen an diesem Projekt. Format nach
 
 ### Hinzugefügt
 
+- **Nemotron-3.5-GGUF-Evaluierung 16.12.2026:** Neuer Bericht
+  `docs/nemotron-content-safety-offene-punkte-2026-12.md` (Other-Kandidaten:
+  kein `Other` in 3 Fällen; deutsche Fälle 8/8 erwartete Labels, identisch zum
+  EN-Kontrolllauf; Ternary-Bonsai-27B-Judge nach Adapter §D: 19/19 valides JSON,
+  15/16 Labels, G6 borderline), datierter Nachtrag in `PLANUNG.md` und
+  Memories-Block. Keine Änderung an Guard-Code, Laufzeitkonfiguration oder
+  Deploy; Vision/mmproj und Raw über llama-server als geschlossen festgehalten.
 - **Doku-Abschluss 16.12.2026:** `README.md`/`README_de.md` (Operation auf
   Zwei-Modi-Stand: `decisions`-Produktiv-Default, lokale Backends optional),
   `METHODOLOGY.md`/`METHODOLOGY_de.md` (datiertes Update nach der

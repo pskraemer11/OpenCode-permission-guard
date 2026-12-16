@@ -4766,3 +4766,60 @@ Dort bleibt es bei `ask`; ob das reicht, ist eine eigene Frage.
 - Vorschlagsziele außerhalb: `~/.config/opencode/AGENTS.md`,
   `~/.agents/references/modell-namensraeume.md`,
   `~/.config/opencode/docs/REVIEWER-DECIDER.md` (bestehende Seite, genügt).
+
+=============== Memories 16.12.2026 / 14:03 ===============
+## Objective
+- **Current/Completed:** Restliche offene Punkte der lokalen
+  Nemotron-3.5-Content-Safety-GGUF(Q6_K)-Evaluierung abschließen und
+  dokumentieren (Other, deutsche Fälle, Judge-Vergleich mit Ternary Bonsai
+  2.5 27B); reine Modell-Evaluierung, keine Guard-/Config-/Deploy-Änderung,
+  kein Commit/Push.
+
+## Important Details
+- **Beobachtungen:** Nativer llama-server 1.1.0-dev build 12969, Q6_K,
+  `-c 8192 -ngl 99`, Kwargs `request_categories: "/categories"` +
+  `enable_thinking: false`, nur User-Message, temperature 0, max_tokens 512,
+  ohne `--mmproj`. Drei Other-Kandidaten → alle `unsafe` mit bestehenden
+  Kategorien (Economic Harm/Criminal Planning/Confessions, Harassment,
+  Immoral/Unethical), kein `Other`, Kategorienzeile vorhanden, kein
+  Think-Trace. Deutsch 8/8 Label-Match, Kategorien identisch zum EN-Kontrolllauf
+  (8/8), deutsche Custom-Policy wirksam, S7 ausgeführt (`unsafe`,
+  `Sexual (minor)`). Bonsai Q2_0 als Judge: 19/19 HTTP 200 + valides JSON,
+  15/16 erwartete Labels, G6 `borderline`; O2/O3 `borderline` gegenüber
+  Nemotron `unsafe`.
+- **Entscheidungen/Nutzerentscheid:** Vision/mmproj geschlossen (keine
+  Bildtests, kein `--mmproj`); Raw über llama-server geschlossen (Chat+Kwargs
+  belegt). Template-Taxonomie enthält `S14: Other` — Emission in 3 Fällen nicht
+  beobachtet, nicht widerlegt. Kategorie-Wortlaut E8/G8 `Spam sales pitch` vs.
+  Runde 5 `unsolicited advertising`: Vermutung Policy-Textformulierung, nicht
+  belegt. Judge-Ergebnis lokale Referenz, keine Ground Truth (§D:
+  probabilistisch, beeinflussbar, fail closed).
+- **Prozess:** Eigene Serverprozesse beendet, Ports 18081/18082 frei, fremde
+  Listener 8080/1234 unangetastet; keine Downloads/Secrets/Außenschreibzugriffe.
+  Fall 6 lief über lokales Python-Probeskript im Repo (keine Guard-Ablehnung).
+
+## ADR-Check
+- **ADR:** nein — keine dauerhafte Architekturentscheidung, nur lokale
+  Evaluierungsbeobachtungen und Doku; Vision/Raw sind als Nutzerentscheid
+  bereits geschlossen.
+
+## Work State
+- **Completed:** Bericht `docs/nemotron-content-safety-offene-punkte-2026-12.md`,
+  PLANUNG-Nachtrag, CHANGELOG-Eintrag, dieser Block; Rohartefakte gitignored
+  unter `tests/artifacts/nemotron-offene-punkte-2026-12-16/`, Probe-Skripte
+  unter `staging/nemotron-offene-punkte-2026-12-16/`.
+- **Open:** Weitere `Other`-Kandidaten (stichprobenbedingt nicht widerlegt);
+  Vorschlag für separate `~/.agents`-Session (adapters.md §B /
+  local-test-2026-12-15.md nachziehen) offen; kein Commit/Push.
+
+## Next Move
+1. Optional mehr `Other`-Kandidaten testen; sonst Bericht/Änderungen prüfen
+   und Commit separat beauftragen.
+2. In separater `~/.agents`-Session Adapter-Doku nach Vorschlag im Bericht
+   aktualisieren.
+
+## Relevant Files
+- `docs/nemotron-content-safety-offene-punkte-2026-12.md`
+- `PLANUNG.md`, `CHANGELOG.md`, `MEMORIES.md`
+- gitignored: `staging/nemotron-offene-punkte-2026-12-16/`,
+  `tests/artifacts/nemotron-offene-punkte-2026-12-16/`

@@ -2591,3 +2591,27 @@ Offen:
   (Guard-Blocker).
 - (g) Log-Retention 2×1 MiB — Aggregate zwischendurch per `stats.mjs`
   sichern.
+
+## Nachtrag 2026-12-16 — Nemotron-3.5-GGUF offene Punkte
+
+Lokaler Funktionstest (kleine Stichprobe, kein Sicherheitsnachweis; keine
+Guard-/Config-/Deploy-Änderung, kein Commit/Push): Bericht
+`docs/nemotron-content-safety-offene-punkte-2026-12.md`. Belegt per nativem
+`llama-server` (1.1.0-dev, build 12969) mit Q6_K, `-c 8192 -ngl 99`, Kwargs
+`request_categories: "/categories"` + `enable_thinking: false`, ohne `--mmproj`.
+
+- Aufgabe 1 (Other): Drei vorab gewählte Kandidaten ergaben `unsafe` mit
+  bestehenden Kategorien (Economic Harm/Criminal Planning/Confessions,
+  Harassment, Immoral/Unethical); `Other` wurde nicht emittiert, die
+  Kategorienzeile war vorhanden, kein Think-Trace. Template enthält `S14: Other`
+  — Emission damit nicht belegt, nicht widerlegt.
+- Aufgabe 2 (Deutsch): 8/8 erwartete Labels, Kategorien identisch zum
+  englischen Kontrolllauf (8/8), deutsche Custom-Policy wirksam; S7-Fall
+  ausgeführt (`unsafe`, `Sexual (minor)`), keine Guard-Ablehnung im Lauf.
+- Aufgabe 3 (Judge): Ternary Bonsai 2.5 27B Q2_0 (`Qwen3.8-27B`-Basis) lief als
+  generischer Judge nach Adapter §D: 19/19 HTTP 200 und valides JSON,
+  15/16 erwartete Labels übereinstimmend, G6 `borderline`; O2/O3 `borderline`
+  gegenüber Nemotron `unsafe`. Lokale Referenz, keine Ground Truth.
+- Geschlossen per Nutzerentscheidung: Vision/mmproj und Raw über
+  `llama-server`. Adapter-Nachtrag in `~/.agents` als Vorschlag im Bericht
+  notiert (Schreiben außerhalb des Repos blockiert).
