@@ -282,6 +282,15 @@ Alle wichtigen Änderungen an diesem Projekt. Format nach
 
 ### Geändert
 
+- **Decider-Ketten-IDs als exakte API-Slugs (16.12.2026):** In
+  `docs/adr/0004-openrouter-decider-statt-kev.md`, `README.md`/`README_de.md`,
+  `METHODOLOGY.md`/`METHODOLOGY_de.md` und `PLANUNG.md` steht die Kette jetzt
+  mit den vollständigen OpenRouter-API-IDs (`perplexity/...`, `liquid/d1.2`).
+  `src/shell-reviewer.config.json` (`_decisions`) nennt zusätzlich den
+  Unterschied zum OpenCode-Provider-Präfix `openrouter/`; eine abweichende ID
+  deaktiviert das Backend (fail-closed). Ältere Changelog-/Memories-Kurzformen
+  bleiben als Historie unverändert; die Präzisierung steht in diesem Eintrag
+  und im neuen Memories-Block.
 - **Umzug in ein eigenes Wurzelverzeichnis (04.12.2026):** Das Repo liegt
   nicht mehr unter `AI+IDE-Hints/tools/permission-guard`, sondern eigenständig
   in `~/Python-Projekte/permission-guard`. Nachgezogen sind nur aktive

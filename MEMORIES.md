@@ -4708,3 +4708,61 @@ Dort bleibt es bei `ask`; ob das reicht, ist eine eigene Frage.
 - Deployed: `~/.config/opencode/plugins/permission-guard/`.
 - Manuell außerhalb: `~/.config/opencode/AGENTS.md`,
   `~/.agents/skills/local-llm-runner/SKILL.md`.
+
+=============== Memories 16.12.2026 / 13:09 ===============
+## Objective
+- Decider-Kette überall mit exakten OpenRouter-API-Slugs dokumentieren und
+  die Namensraum-Regel (`openrouter/` = OpenCode-Provider-Namespace, kein
+  API-Slug) dauerhaft festhalten; beauftragte Dateien committen, kein Push.
+
+## Work State
+- **Abgeschlossen:** ADR 0004, `README.md`/`README_de.md`,
+  `METHODOLOGY.md`/`METHODOLOGY_de.md`, `PLANUNG.md` führen die Kette als
+  `perplexity/pplx-decider-v1.3:free` →
+  `perplexity/pplx-decider-flash-v1.3:free` → `perplexity/pplx-decider-v1.2`
+  → `liquid/d1.2` → `ask`. `CHANGELOG.md` (Geändert-Eintrag) und dieser
+  Block präzisieren; `_decisions`-Kommentar in
+  `src/shell-reviewer.config.json` nennt den Namensraum-Unterschied und das
+  fail-closed-Verhalten bei abweichender ID. `AGENTS.md`-Arbeitsbaumänderung
+  (Zeilenumbruch) bereinigt und mitgenommen.
+- **Offen:** Texte für `~/.config/opencode/AGENTS.md` und
+  `~/.agents/references/` liegen als Vorschlag vor (Guard sperrt Schreiben
+  außerhalb des Repos); Einfügen durch den Nutzer. Deploy der
+  Config-Kommentaränderung optional über `scripts/deploy.ps1` (nur
+  Kommentar, keine Verhaltensänderung).
+
+## Important Details
+- **Namensraum-Regel:** Direkte OpenRouter-Aufrufe (Decisions-Endpunkt)
+  nutzen den API-Slug ohne `openrouter/`; das Präfix ist der
+  OpenCode-Provider-Namespace. Eine abweichende ID deaktiviert das
+  Decisions-Backend fail-closed. Bestätigt durch `src/reviewer.js`
+  (Modell-IDs gegen feste Liste geprüft).
+- **Codex-Abgrenzung:** Die Annahme „permission-guard arbeitet auch in
+  Codex mit dem Decider“ ist nur teilweise richtig: `codex_guard.py` gehört
+  zum Repo, führt aber keine Modellaufrufe aus. Die Namensraum-Frage
+  betrifft nur das OpenCode-Plugin mit dem Decisions-Backend; eine
+  harness-übergreifende Referenz in `~/.agents/references/` bleibt
+  sinnvoll, weil sie für künftige Aufrufer gilt, nicht wegen des
+  Codex-Hooks.
+- **Historie:** `CHANGELOG.md`/`MEMORIES.md` bleiben append-only; ältere
+  Kurzformen der Modell-IDs stehen unverändert als Historie.
+
+## ADR-Check
+- **ADR:** nein — kein neuer Trigger: ADR 0004 deckt die
+  Reviewer-Entscheidung; dies ist eine Doku-Präzisierung derselben
+  Entscheidung.
+
+## Next Move
+1. Nutzer: Vorschlag für `~/.config/opencode/AGENTS.md` und
+   `~/.agents/references/modell-namensraeume.md` einfügen.
+2. Gates erneut laufen lassen; optional `scripts/deploy.ps1`.
+3. Commit dieses Stands (ausgeführt), Push bleibt beim Nutzer.
+
+## Relevant Files
+- `docs/adr/0004-openrouter-decider-statt-kev.md`, `README.md`,
+  `README_de.md`, `AGENTS.md`, `METHODOLOGY.md`, `METHODOLOGY_de.md`,
+  `PLANUNG.md`, `CHANGELOG.md`, `MEMORIES.md`,
+  `src/shell-reviewer.config.json`.
+- Vorschlagsziele außerhalb: `~/.config/opencode/AGENTS.md`,
+  `~/.agents/references/modell-namensraeume.md`,
+  `~/.config/opencode/docs/REVIEWER-DECIDER.md` (bestehende Seite, genügt).

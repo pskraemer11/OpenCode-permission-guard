@@ -2570,7 +2570,10 @@ Vorbedingung für die Aktivierung.
 
 Stand: scharf geschaltet und deployed (Decider-Kette inkl. Paid-Backup,
 Monitoring mit `kind`/`attempts`/`paid`/`cost`). Entscheidung:
-`docs/adr/0004-openrouter-decider-statt-kev.md`.
+`docs/adr/0004-openrouter-decider-statt-kev.md`. Kette (exakte
+OpenRouter-API-Slugs): `perplexity/pplx-decider-v1.3:free` →
+`perplexity/pplx-decider-flash-v1.3:free` → `perplexity/pplx-decider-v1.2` →
+`liquid/d1.2` → `ask`.
 
 Offen:
 

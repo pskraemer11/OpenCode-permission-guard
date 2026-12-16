@@ -12,9 +12,9 @@ literale oder Inhalte remote gelangen.
 
 ## Entscheidung
 
-Produktiv läuft die feste Kette `pplx-decider-v1.3:free` →
-`pplx-decider-flash-v1.3:free` → `pplx-decider-v1.2` → `liquid/d1.2` →
-`ask` gegen den festen Endpunkt `/api/v1/decisions`; Paid-Positionen laufen
+Produktiv läuft die feste Kette `perplexity/pplx-decider-v1.3:free` →
+`perplexity/pplx-decider-flash-v1.3:free` → `perplexity/pplx-decider-v1.2` →
+`liquid/d1.2` → `ask` gegen den festen Endpunkt `/api/v1/decisions`; Paid-Positionen laufen
 nur nach technischer Erschöpfung der Free-Kette, Formfehler im Free-Urteil
 führen zu `ask` ohne Paid-Versuch. Die Grenze von 0,001 USD ist nur eine
 nachträgliche Akzeptanzgrenze für Paid-Urteile; die wirksame

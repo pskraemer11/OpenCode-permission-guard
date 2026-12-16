@@ -145,8 +145,9 @@ keine Zielkonfiguration existiert. Die Example-Vorlage ist ein sicheres Muster
 
 **Update 16.12.2026 — zwei Modi.** Produktiv-Default ist das `decisions`-Backend
 (OpenRouter, fester Endpunkt `/api/v1/decisions`): Kette
-`pplx-decider-v1.3:free` → `pplx-decider-flash-v1.3:free` →
-`pplx-decider-v1.2` → `liquid/d1.2` → `ask`. Versandt wird nur redigierte
+`perplexity/pplx-decider-v1.3:free` →
+`perplexity/pplx-decider-flash-v1.3:free` → `perplexity/pplx-decider-v1.2` →
+`liquid/d1.2` → `ask`. Versandt wird nur redigierte
 Struktur (Verb, Schalternamen, Pfad-Rollen PROJECT/TEMP/PROTECTED/OUTSIDE);
 MCP-Ebene 3 ist aus, kein lokaler Server ist nötig. Die lokalen Backends
 `systemone`/`chat` (nur Loopback, erzwungen) bleiben als manuelle/legacy-Wahl —

@@ -140,8 +140,9 @@ configuration.
 
 **Update 16.12.2026 — two modes.** The productive default is the `decisions`
 backend (OpenRouter, fixed endpoint `/api/v1/decisions`): chain
-`pplx-decider-v1.3:free` → `pplx-decider-flash-v1.3:free` →
-`pplx-decider-v1.2` → `liquid/d1.2` → `ask`. Only redacted structure is sent
+`perplexity/pplx-decider-v1.3:free` →
+`perplexity/pplx-decider-flash-v1.3:free` → `perplexity/pplx-decider-v1.2` →
+`liquid/d1.2` → `ask`. Only redacted structure is sent
 (verb, switch names, path roles PROJECT/TEMP/PROTECTED/OUTSIDE); MCP level 3
 is off and no local server is needed. The local backends `systemone`/`chat`
 (loopback-only, enforced) remain as a manual/legacy choice — the table below

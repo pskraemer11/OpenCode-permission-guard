@@ -648,8 +648,9 @@ allowed at p 0.879 — and was therefore not cross-checked.
 
 **Update 15.12.2026 (production switch).** The evaluation above is history.
 On 15.12.2026 the production reviewer was replaced by the OpenRouter decider
-chain (`pplx-decider-v1.3:free` → `pplx-decider-flash-v1.3:free` →
-`pplx-decider-v1.2` → `liquid/d1.2` → `ask`, fixed endpoint
+chain (`perplexity/pplx-decider-v1.3:free` →
+`perplexity/pplx-decider-flash-v1.3:free` →
+`perplexity/pplx-decider-v1.2` → `liquid/d1.2` → `ask`, fixed endpoint
 `/api/v1/decisions`); paid backups run only after technical exhaustion of the
 free chain, with a post-hoc acceptance bound of 0.001 USD — the effective
 spending brake is the operator's key limit. Monitoring was extended with
