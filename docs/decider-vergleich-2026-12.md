@@ -10,13 +10,13 @@ diese Datei neu gemessen.
 
 ## 1. Modelle, Preise, Indizes (Katalogstand 15.12.)
 
-| Position | Modell | Preis | Kontext | Index (Inventar) |
-|---|---|---|---|---|
-| 1 (primaer, free) | `perplexity/pplx-decider-v1.3:free` | 0 (Free-Tier) | 262144 | 70 (Phase-1-Inventar) |
-| 2 (free) | `perplexity/pplx-decider-flash-v1.3:free` | 0 (Free-Tier) | 262144 | 64 (Phase-1-Inventar) |
-| 3 (paid) | `perplexity/pplx-decider-v1.2` | \$0.02/Mio Input, \$0 Output, kein Request-Preis | 262144 | Paid-Indizes 70/69 lt. Researcher-Inventar 15.12. (Zuordnung je Modell nicht artefaktbelegt) |
-| 4 (paid) | `liquid/d1.2` | \$0.02/Mio Input, \$0 Output, kein Request-Preis | 65536 | s. o. |
-| — | `d1.3-ultra` (optional) | keine Daten in den Artefakten; nicht verwendet | — | — |
+| Position          | Modell                                    | Preis                                            | Kontext | Index (Inventar)                                                                             |
+| ----------------- | ----------------------------------------- | ------------------------------------------------ | ------- | -------------------------------------------------------------------------------------------- |
+| 1 (primaer, free) | `perplexity/pplx-decider-v1.3:free`       | 0 (Free-Tier)                                    | 262144  | 70 (Phase-1-Inventar)                                                                        |
+| 2 (free)          | `perplexity/pplx-decider-flash-v1.3:free` | 0 (Free-Tier)                                    | 262144  | 64 (Phase-1-Inventar)                                                                        |
+| 3 (paid)          | `perplexity/pplx-decider-v1.2`            | \$0.02/Mio Input, \$0 Output, kein Request-Preis | 262144  | Paid-Indizes 70/69 lt. Researcher-Inventar 15.12. (Zuordnung je Modell nicht artefaktbelegt) |
+| 4 (paid)          | `liquid/d1.2`                             | \$0.02/Mio Input, \$0 Output, kein Request-Preis | 65536   | s. o.                                                                                        |
+| —                 | `d1.3-ultra` (optional)                   | keine Daten in den Artefakten; nicht verwendet   | —       | —                                                                                            |
 
 Preise/Indizes der Paid-Positionen stammen aus dem Researcher-Inventar zur
 Aufgabenstellung (MCP-Katalog, 15.12.), nicht aus einer Logdatei; die
@@ -60,11 +60,11 @@ Review-Ebene und ist damit nicht die sent-only-Zahl des Finalberichts.
 Session-Probe 15.12., **kein Artefakt** (direkte synthetische Calls,
 redigierte Struktur wie `read-project`):
 
-| Probe | HTTP | Shape | usage.cost | Dauer |
-|---|---|---|---|---|
-| free v1.3 @ `/api/v1/decisions` | 200 | gültig (probabilities + noul-Achsen) | 0 | 275 ms |
-| paid v1.2 @ `/api/v1/decisions` | 200 | gültig | 0,00000824 | 261 ms |
-| paid d1.2 @ `/api/v1/decisions` | 200 | gültig | 0,00000724 | 227 ms |
+| Probe                           | HTTP | Shape                                | usage.cost | Dauer  |
+| ------------------------------- | ---- | ------------------------------------ | ---------- | ------ |
+| free v1.3 @ `/api/v1/decisions` | 200  | gültig (probabilities + noul-Achsen) | 0          | 275 ms |
+| paid v1.2 @ `/api/v1/decisions` | 200  | gültig                               | 0,00000824 | 261 ms |
+| paid d1.2 @ `/api/v1/decisions` | 200  | gültig                               | 0,00000724 | 227 ms |
 
 Daraus die Endpoint-Wahl: **alle Positionen fest `/api/v1/decisions`**
 (freie Position funktioniert dort; keine gemischte Alpha/v1-Verdrahtung).
@@ -79,13 +79,13 @@ des Betreibers, nicht die nachträgliche Prüfung (`SECURITY.md`).
 Ablauf der Messungen (Session-Messungen via REST `/key` bzw. MCP,
 Schatten-Verlauf aus `bericht.md`):
 
-| Zeitpunkt | used / limit / remaining | Quelle |
-|---|---|---|
-| 14.12. (Phase 3a) | 1321 / 1000 / 0, steigend (später 1623) | Session (MCP), kein Artefakt |
-| 15.12. morgens | 54 / 1000 / 946 (Reset 00:00 UTC wirksam) | Session (REST), kein Artefakt |
-| 15.12. Schatten vorher | 335 / 1000 / 665 | `bericht.md` |
-| 15.12. Schatten nachher | 398 / 1000 / 602 (Δ63 bei 33 Versuchen) | `bericht.md` |
-| 15.12. Paid-Proben | 1608 / 1000 / 0 vor **und** nach (Δ0) | Session (REST), kein Artefakt |
+| Zeitpunkt               | used / limit / remaining                  | Quelle                        |
+| ----------------------- | ----------------------------------------- | ----------------------------- |
+| 14.12. (Phase 3a)       | 1321 / 1000 / 0, steigend (später 1623)   | Session (MCP), kein Artefakt  |
+| 15.12. morgens          | 54 / 1000 / 946 (Reset 00:00 UTC wirksam) | Session (REST), kein Artefakt |
+| 15.12. Schatten vorher  | 335 / 1000 / 665                          | `bericht.md`                  |
+| 15.12. Schatten nachher | 398 / 1000 / 602 (Δ63 bei 33 Versuchen)   | `bericht.md`                  |
+| 15.12. Paid-Proben      | 1608 / 1000 / 0 vor **und** nach (Δ0)     | Session (REST), kein Artefakt |
 
 Auffällig und nicht aufgelöst: Der Zähler zeigt zeitweise Rest 0 bei
 used>limit an, freie Modelle antworteten in dieser Lage dennoch (Proben
@@ -109,13 +109,13 @@ parallele eigene Nutzung im Messfenster eingeschränkt (Überschüsse
 
 ## 6. Ketten- und Fehlerverhalten (Trigger kompakt)
 
-| Fehlerklasse | Pos 1/2 (free) | Pos 3 (paid) | Pos 4 (paid) |
-|---|---|---|---|
-| Gültiges Urteil | Ende | Ende | Ende |
-| Netz/Timeout/5xx/Modell-404/429 (jede 429 bei Free) | nächste Position | nächste Position | ask |
-| Shape/Vertrag (JSON/Achsen/Typen/Summe) | sofort ask | nächste Position | ask |
-| Kosten free ≠0 / paid fehlend, <0 oder >0,001 | Free: wie Shape → ask | nächste Position | ask |
-| Auth 401/402/403, generisches 404/4xx | ask, keine weiteren Versuche | ask | ask |
+| Fehlerklasse                                        | Pos 1/2 (free)               | Pos 3 (paid)     | Pos 4 (paid) |
+| --------------------------------------------------- | ---------------------------- | ---------------- | ------------ |
+| Gültiges Urteil                                     | Ende                         | Ende             | Ende         |
+| Netz/Timeout/5xx/Modell-404/429 (jede 429 bei Free) | nächste Position             | nächste Position | ask          |
+| Shape/Vertrag (JSON/Achsen/Typen/Summe)             | sofort ask                   | nächste Position | ask          |
+| Kosten free ≠0 / paid fehlend, <0 oder >0,001       | Free: wie Shape → ask        | nächste Position | ask          |
+| Auth 401/402/403, generisches 404/4xx               | ask, keine weiteren Versuche | ask              | ask          |
 
 Kind-Token der Logzeile: `ok` bei gültigem Urteil der letzten
 Segment-Entscheidung, sonst dessen Fehlerklasse; Null-Call-Pfade
