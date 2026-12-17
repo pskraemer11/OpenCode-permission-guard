@@ -220,10 +220,21 @@ try {
     }
 
     & gh pr merge $prNumber --merge --delete-branch
-    if ($LASTEXITCODE -ne 0) { throw 'Merge failed.' }
+    if ($LASTEXITCODE -ne 0) {
+        # gh meldet den Merge erfolgreich, scheitert danach aber an der
+        # lokalen Nachbearbeitung (Branch-Loeschen/Switch), z. B. bei
+        # Remote-Namensdrift. Massgeblich ist der PR-State per Nummer:
+        # MERGED heisst Erfolg - switch/pull unten erledigt ship selbst.
+        $mergeState = (& gh pr view $prNumber --json state --jq '.state' 2>$null | Out-String).Trim()
+        if ($mergeState -ne 'MERGED') { throw 'Merge failed.' }
+        Write-Host 'PR merged; local checkout wird von ship erledigt.'
+    }
 
     Invoke-Git @('switch', $defaultBranch) | Out-Null
     Invoke-Git @('pull', '--ff-only') | Out-Null
+    # Lokalen Wave-Branch aufraeumen, falls gh --delete-branch ihn nicht
+    # schon entfernt hat; -d verweigert Unmerged, Fehler folgenlos.
+    try { Invoke-Git @('branch', '-d', $Branch) 2>$null | Out-Null } catch { }
     "Done: $Branch merged, $defaultBranch pulled."
 } finally {
     Pop-Location
