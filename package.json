@@ -76,7 +76,7 @@
     "bench:shell": "node tests/bench-shell.mjs --repeat 3"
   },
   "devDependencies": {
-    "@opencode/plugin": "^2.3.0"
+    "@opencode/plugin": "^2.5.1"
   },
   "overrides": {
     "minimatch": "11.0.9",
