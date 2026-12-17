@@ -4,10 +4,13 @@
 #
 #   jobs:
 #     guard:
-#       uses: pskraemer11/permission-guard/.github/workflows/guard.yml@main
+#       uses: pskraemer11/OpenCode-permission-guard/.github/workflows/guard.yml@main
 #
 # `actions/checkout` in a reusable workflow checks out the caller by default,
-# so this workflow checks out the plugin repository explicitly.
+# so this workflow checks out its own repository explicitly. The revision is
+# the caller-pinned workflow commit: its SHA is read from the job context
+# through a dynamic env index (constant key defined on the job below),
+# validated before checkout, and the checked-out HEAD is matched afterwards.
 name: permission-guard
 
 on:
@@ -20,17 +23,53 @@ jobs:
   test:
     name: Tests (Node 22 / ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      WORKFLOW_SHA_KEY: workflow_sha
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
+      - name: Validate workflow identity
+        id: workflow-identity
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ job[env.WORKFLOW_SHA_KEY] }}
+        run: |
+          # Fail closed before any checkout: exactly 40 hex characters.
+          # Nothing is written to the step output (and the value is never
+          # echoed) unless every check passes; any other shape blocks here.
+          sha="${EXPECTED_SHA:-}"
+          case "$sha" in
+            ''|*[!0-9a-fA-F]*)
+              echo "::error::Workflow identity is invalid."
+              exit 1
+              ;;
+          esac
+          if [ "${#sha}" -ne 40 ]; then
+            echo "::error::Workflow identity is invalid."
+            exit 1
+          fi
+          sha=$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
       - name: Checkout permission-guard
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: pskraemer11/permission-guard
-          ref: main
+          repository: pskraemer11/OpenCode-permission-guard
+          ref: ${{ steps.workflow-identity.outputs.sha }}
           persist-credentials: false
+
+      - name: Verify checkout revision
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ steps.workflow-identity.outputs.sha }}
+        run: |
+          actual=$(git rev-parse HEAD 2>/dev/null || true)
+          if [ -z "${EXPECTED_SHA:-}" ] || [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::Checked-out revision does not match the validated workflow SHA."
+            exit 1
+          fi
 
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -55,22 +94,55 @@ jobs:
       - name: Case inventory unchanged
         run: node tests/bench-mcp.mjs --change
 
+      - name: CI scan regression
+        run: node tests/test-ci-scan.mjs
+
+      - name: Workflow identity regression
+        run: node tests/test-guard-identity.mjs
+
       - name: Package contents
         run: npm pack --dry-run
 
       - name: No user paths and no keys
         if: runner.os == 'Linux'
         run: |
-          if grep -RInE '(/Users/[A-Za-z0-9._-]{3,}/|[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]{3,})' \
+          # Kein -q und keine Ausgabe ins Log: Die Suche laeuft vollstaendig
+          # (sonst koennte ein spaeter Lesefehler hinter einem fruehen
+          # Treffer verschwinden) und stdout/stderr gehen nach /dev/null,
+          # damit weder Trefferzeilen noch Scannerfehler im Log stehen.
+          # Exit 0 = Treffer, 1 = kein Treffer; jeder andere Code ist ein
+          # generischer Scanfehler und blockiert (fail-closed). Die
+          # ||-Zuweisung haelt das unter bash -e aus.
+          status=0
+          grep -RInE '(/Users/[A-Za-z0-9._-]{3,}/|[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]{3,})' \
                --exclude-dir=node_modules \
-               --include='*.js' --include='*.mjs' --include='*.json' --include='*.md' --include='*.ps1' .; then
-            echo "::error::Personenbezogener Pfad gefunden."
-            exit 1
-          fi
-          if grep -RInE '(sk-[A-Za-z0-9]{16,}|oc_sk_|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})' \
+               --include='*.js' --include='*.mjs' --include='*.json' --include='*.md' --include='*.ps1' . >/dev/null 2>/dev/null || status=$?
+          case "$status" in
+            0)
+              echo "::error::Personenbezogener Pfad gefunden."
+              exit 1
+              ;;
+            1)
+              ;;
+            *)
+              echo "::error::Pfadpruefung fehlgeschlagen."
+              exit 1
+              ;;
+          esac
+          status=0
+          grep -RInE '(sk-[A-Za-z0-9]{16,}|oc_sk_|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})' \
                --exclude-dir=node_modules \
-               --include='*.js' --include='*.mjs' --include='*.json' --include='*.md' --include='*.ps1' .; then
-            echo "::error::Moeglicher Zugangsschluessel gefunden."
-            exit 1
-          fi
+               --include='*.js' --include='*.mjs' --include='*.json' --include='*.md' --include='*.ps1' . >/dev/null 2>/dev/null || status=$?
+          case "$status" in
+            0)
+              echo "::error::Moeglicher Zugangsschluessel gefunden."
+              exit 1
+              ;;
+            1)
+              ;;
+            *)
+              echo "::error::Schluesselpruefung fehlgeschlagen."
+              exit 1
+              ;;
+          esac
           echo "Keine Benutzerpfade oder Schluessel gefunden."
