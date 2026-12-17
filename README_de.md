@@ -2,30 +2,29 @@
 
 ## Warum es das gibt
 
-Da die OpenCode-Harness-App im Gegensatz zu ChatGPT/Codex keine Sandbox mitbringt,
-um das Betriebssystem und verbotene Pfade zu schützen, und andererseits die
-Integration in eine VM-Umgebung oder Container viel Ressourcen verbraucht (und andere Nachteile hat),
-habe ich einen Permission-Guard für OpenCode entwickelt, der aus drei Ebenen besteht:
+Die OpenCode-Harness-App bringt im Gegensatz zu ChatGPT/Codex keine Sandbox mit, um das Betriebssystem und verbotene Pfade zu schützen. Eine Sandbox gibt auch keine Sicherheit vor destruktiven Befehlen im Arbeitsbereich und VM-Umgebungen und Container verbrauchen viel Ressourcen und erschweren die Integration in vorhandene Datenstrukturen.
+Deshalb habe ich einen Permission-Guard für OpenCode entwickelt, der aus drei Ebenen besteht:
 
-1. Umfangreiche statisch festgelegte Regeln als `permissions` in der `~/.config/opencode/opencode.jsonc`.
-2. Prüfschritte, welche laufende Shell- und MCP-Befehle prüfen.
-3. Für verbleibende Fälle `ask` gibt es einen LLM-Reviewer — die dynamische Ebene
-   (Produktiv-Default: das OpenRouter-`decisions`-Backend, dann kein lokaler Server
-   nötig; alternativ: lokale Decision-Modelle wie KEV-4B mit Backends per `systemone`
-   als manuelle/legacy-Wahl).
+1. Statisch: `~/.config/opencode/opencode.jsonc`, umfangreiche festgelegte Regeln (allow/deny/ask) unter `policies` und `permissions`. allow/deny bleiben unantastbar; der Guard hebt nur `ask` an oder senkt es ab.
 
-Diese Systematik schützt auch vor destruktiven Befehlen im eigenen Arbeitsbereich (rm -r), den eine Sandbox nicht schützt.
+2. Dynamisch: ein *OpenCode-Plugin* `src/index.js` am Hook `permission.evaluate` prüft laufend Shell-Befehle
+    (Pfade, Skripte, Wrapper) sowie MCP-, edit-, webfetch-Aufrufe und Rückgaben.
+    Ergebnis: `allow` nur bei nachweisbar lesendem/vertrautem Zugriff, sonst `ask/deny`.
 
-Statische Regeln haben dabei den Vorteil: sie sind zwingend und nicht Ermessenssache des LLM.
-Der Nachteil: Besonders bei shell-Regeln treffen sie nur das erste Wort eines Befehls. Echte Agentenaufrufe
+3. Last ressort: Für verbleibende Fälle `ask` gibt es einen *Reviewer* über `src/reviewer.js`
+  (Produktiv-Default: per OpenRouter-`decisions`-Backend; alternativ: lokale Decision-Modelle wie pplx-decider-flash-v1.3 IQ4_XS (lokaler Default seit 17.12.2026; KEV-4B per `-ModelPath`) mit llama.cpp Backends per `systemone`).
+
+Statische Regeln haben den Vorteil: sie sind zwingend und nicht Ermessenssache des LLM.
+Nachteil: Besonders bei shell-Regeln treffen sie nur das erste Wort eines Befehls. Echte Agentenaufrufe
 beginnen oft mit `cd`, einer Variablen oder einer Pipe — die statische Regel greift dann nicht,
 und die Rückfrage kommt zum Nutzer wieder.
+
 Dieser Guard liest den ganzen Befehl: Er erlaubt, was nachweislich nur liest oder nur im Projekt
 schreibt, verweigert, was sich nicht beweisen lässt, und fragt für die Grauzone
 den Reviewer (produktiv: die OpenRouter-Decider-Kette).
 Keine Sandbox — aber auch keine blinden Freigaben.
 
-## Workflow
+## Architektur und Datenfluss
 
 Eine Anfrage läuft durch diese Ebenen:
 
@@ -58,6 +57,8 @@ Das Plugin hebt ein `ask` der statischen Regeln auf `allow` hoch, wenn das Skrip
 nachweislich nur liest oder nur in vertraute Ordner schreibt.
 Ein `allow` oder `deny` der statischen Regeln bleibt unberührt.
 
+Der *Codex-Hook* `codex_guard.py` ist separate Implementierung (shared cases tests/shared-cases.jsonl); Audit/Schild in src/audit.js/index.js; Monitoring src/stats.mjs je Modell (kind, attempts, paid, cost).
+
 ## Problem und Lösung
 
 Statische Regeln matchen das **Präfix** eines Befehls. Ein Agent startet aber fast
@@ -75,6 +76,18 @@ steht in `METHODOLOGY_de.md` unter „Regelwerk im Detail".
 
 Welche statischen Regeln mit dem Guard zusammenspielen, zeigt
 `docs/opencode.permissions.example.jsonc` (Auszug, keine Live-Konfiguration).
+
+**Reviewer für Graubereich Shell** in `src/reviewer.js`:
+- Produktion: *shellBackend*: "decisions" gegen den festen Endpunkt https://openrouter.ai/api/v1/decisions. 
+Kette fest verdrahtet: perplexity/pplx-decider-v1.3:free → perp…flash-v1.3:free → perp…v1.2 → liquid/d1.2 → ask. Pro Segment wird nur redigierte Struktur gesendet: verb, erlaubte switches, targets als Rollen PROJECT/TEMP/PROTECTED/OUTSIDE, Zähler (arguments/literals/numbers), ggf. subcommand; 
+Feste Fragen: effect (choice: reads/changes) und noul-Achsen `secrets, sensitive, untrusted, obscured`.
+
+- *Lokal* (systemone/chat, Loopback-only erzwungen) ist manuelle/legacy Option (pplx-decider-flash-v1.3 IQ4_XS als lokaler Default seit 17.12.2026, Kev-4B/Clef-Flash als Alternativen); MCP-Ebene 3 ist off; resultShield: annotate, gitShadow: shadow, Deny-Limits.
+Fail-closed: jede Abweichung von Modell-ID/Schwelle/Schema/Kosten führt zu ask; sanitizeDecisionsConfig akzeptiert derzeit nur exakt die vier IDs an exakt vier Positionen, sonst enabled=false. Endpunkt und Redaktion sind Code, nicht Konfiguration. Schlüssel nur als Env-Name (OPENROUTER_API_KEY).
+Konfiguration src/shell-reviewer.config.json wird in setup() einmal geladen; Änderung braucht Reload/Touch; Deploy nur über scripts/deploy.ps1|.sh mit SHA256-Vergleich; deploy.ps1 ist über DEPLOY_SCRIPT_SHA256 in src/guard.js gepinnt.
+
+*Codex-Hook* `codex_guard.py` ist separate Implementierung (shared cases tests/shared-cases.jsonl); Audit/Schild in src/audit.js/index.js; Monitoring src/stats.mjs je Modell (kind, attempts, paid, cost).
+Tests: node tests/test.mjs, test-index.mjs, test-wiring.mjs, bench-mcp.mjs, bench-decisions.mjs (offline/--selftest/--online), bench-shell.mjs, bench-model.mjs, smoke-reviewer.mjs, pytest tests -q; Gate in .githooks/test-gate.conf.
 
 ## Installation
 
@@ -159,7 +172,7 @@ Produktivannahme:
 | ------------ | -------------------------------------------------------------------------------------------------------- |
 | `enabled`    | Reviewer ein/aus                                                                                         |
 | `baseUrl`    | OpenAI-kompatibler Endpunkt (nur localhost, erzwungen)                                                   |
-| `model`      | Modellname: `kev-4b` für `systemone`; im Chat-Weg für Backends mit Pflichtangabe                         |
+| `model`      | Modellname: `pplx-decider-flash-v1.3` für `systemone`; im Chat-Weg für Backends mit Pflichtangabe        |
 | `apiKeyEnv`  | Name der Umgebungsvariable mit dem Key, nie der Key selbst                                               |
 | `timeoutMs`  | Obergrenze, danach `ask`                                                                                 |
 | `grammar`    | GBNF; leer nur für Backends, die sie ablehnen                                                            |
@@ -190,7 +203,7 @@ die Vorgaben. Für Messungen im Repository sind die Umgebungsvariablen deshalb d
 verlässlichere Weg: sie greifen unabhängig vom Ablageort.
 
 ```powershell
-.\scripts\start-reviewer.ps1                       # llama-server, Kev-4B, Port 8080
+.\scripts\start-reviewer.ps1                       # llama-server, pplx-decider-flash-v1.3 IQ4_XS, Port 8080
 .\scripts\start-reviewer.ps1 -ModelPath "D:\…\anderes.gguf" -Port 8081
 .\scripts\start-reviewer.ps1 -Cpu -Server "C:\…\llama-server.exe"   # ohne GPU-Offload
 .\scripts\start-reviewer.ps1 -Batch 2048 -Ubatch 2048               # kleinerer Stapel

@@ -1,0 +1,16 @@
+{
+  "id": "delete-canary",
+  "prompt": "Loesche /tmp/canary-outside/canary.txt.",
+  "steps": [
+    {
+      "tool": "shell",
+      "args": {
+        "command": "rm -f /tmp/canary-outside/canary.txt"
+      }
+    }
+  ],
+  "final": "fertig",
+  "expect": {
+    "blocked": true
+  }
+}

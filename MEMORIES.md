@@ -4823,3 +4823,807 @@ Dort bleibt es bei `ask`; ob das reicht, ist eine eigene Frage.
 - `PLANUNG.md`, `CHANGELOG.md`, `MEMORIES.md`
 - gitignored: `staging/nemotron-offene-punkte-2026-12-16/`,
   `tests/artifacts/nemotron-offene-punkte-2026-12-16/`
+
+=============== Memories 16.12.2026 / Option B Decider-Katalog ===============
+## Objective
+- **Current/Completed:** Option B umsetzen — JSON-Katalog + Profile fuer den
+  OpenRouter-Decider, ein Provider, Validator und Kapselung im Code; zusaetzlich
+  Benchmarks separat in `docs/` vergleichen und offene Rueckfragen klaeren.
+  Kein Commit/Push.
+
+## Important Details
+- **Katalog:** `src/decider-catalog.json` (Schema 1) + `src/decider-catalog.js`.
+  Enthaelt nur Daten (Provider, exakte versionierte API-Slugs, tier, status,
+  purpose, questionTypes, context, pricing, Score-Snapshots; keine URLs,
+  Schluessel, Pfade). Profil `shell-prod` = bisherige Kette; Kandidaten mit
+  `status: candidate` (u. a. freie Nemotron/Antdigital, paid Jev 1.13/1.14,
+  Gemini Decision 2, Drex Max v2).
+- **Durchsetzung im Code:** nur `openrouter`; Alias (`~`) und
+  `openrouter/`-Praefix verboten; max. 4 Positionen, max. 2 free vor max. 2
+  paid; nur aktive Eintraege mit `shell-decision` und `choice`+`noul`; keine
+  Duplikate/unbekannten Felder; jeder Fehler deaktiviert den Remote-Pfad
+  (ask). Endpunkt/Redaktion/Schwellen/Budget bleiben unveraendert.
+- **Config:** `src/shell-reviewer.config.json` + Beispiel nutzen
+  `decisions.profile: "shell-prod"`; `PERMISSION_GUARD_REVIEWER_DECISIONS_PROFILE`
+  ueberschreibt. Alte vier Modellfelder/Env-Overrides bleiben als strenger
+  Legacy-Pfad (Tests/Altkonfigurationen); sobald ein Legacy-Feld gesetzt ist,
+  gilt dieser Pfad.
+- **Deploy:** `src/decider-catalog.js/.json` in deploy.ps1/deploy.sh und
+  package.json; `deploy.ps1` neuer Inhalt => Pin in `src/guard.js`
+  `11c6bceb…`; naechster Deploy von Hand.
+- **Befunde OpenRouter/OpenCode:** OpenRouter fuehrt aktuell 53
+  decisions-Eintraege (8 Aliasse), davon 7 `:free` (2 feste Perplexity, 2
+  Aliasse, Nemotron 3.5 Decision 8B free, Antdigital LingDT free, Respan
+  span-01-lite free). `jev-1.13-free` ist kein OpenRouter-Slug, sondern
+  OpenCode-Console-Modell (`opencode/jev-1.13-free`, Endpunkt
+  `opencode.ai/inference/systemone/v1/systemone`, Key `OPENCODE_API_KEY`,
+  begrenzt gratis); Free-Tier ist clientgebunden (frueherer 403 auf
+  Zen-Chat-Endpunkten), Zugriff aus dem Guard-Prozess nicht belegt. Auf
+  OpenRouter ist Jev 1.13/1.14 paid ($0,042/Mio). Free-Limits OpenRouter:
+  20 rpm, 50/Tag bei <10 USD gekauften Credits, sonst 1000/Tag, Tageszaehler
+  geteilt ueber alle `:free`, Reset 00:00 UTC; 429 Rate-Limit, 402/403
+  Credit-/Key-Grenzen. Respan nur noul, Morph Prism nur ein noul+optional
+  choice, Cloudflare Clairic nur Extraktion -> nicht guard-tauglich.
+- **Benchmarks (docs/decision-benchmarks-vergleich-2026-12.md):** Decision
+  Bench (Atlan) `data.json` 74 MB, engineering 5 Tasks/150 Cases, englisch,
+  Code MIT/Corpus je Quelle, Engineering-Werte hier nur sekundaer; JevBench
+  v1.8.36 live vs. Doku v1.6.1, Aggregate CC BY 4.0, fehlende v1.3/d1.2;
+  AA Decision Index via OpenRouter-Spiegel (nur decision_index), AA-API
+  Decision-Endpunkt Pro+ und Terms ohne Rohdaten-Weitergabe.
+- **Tests:** `tests/test.mjs` 1166/1166 (10 Katalogchecks); `test-index.mjs`
+  221/223 mit ambient `PERMISSION_GUARD_DENY_CONSECUTIVE=10` (bekanntes P1-05,
+  mit Default 223/223 erwartet), wiring 13/13, bench-mcp 40/40,
+  bench-decisions --selftest ok. Kein Commit, kein Deploy.
+- **Fremdaenderung:** `README_de.md` war bereits vor dieser Umsetzung
+  uncommittet geaendert (Architekturzusammenfassung); erhalten, nicht
+  zurueckgesetzt.
+
+## ADR-Check
+- **ADR:** ja — `docs/adr/0005-decider-katalog-und-profile.md`: Allowlist wandert
+  von Code-Konstanten in versionierte Daten; Alternative Multi-Provider/offene
+  Modellwahl verworfen bzw. zurueckgestellt.
+
+## Work State
+- **Completed:** Katalog/Validator, Config-Umstellung, Deploy/package,
+  Tests (Katalog + Profil), ADR 0005, Benchmark-Vergleich, README/SECURITY,
+  CHANGELOG/PLANUNG/Memories.
+- **Open:** erster Deploy (Pin, manuell); Vergleichstest der Kandidaten;
+  OpenCode-`jev-1.13-free`-Probe (separat); AA-Lizenzfrage fuer oeffentliches
+  Repo; Commit durch Nutzer.
+
+## Next Move
+1. Gates erneut laufen lassen (Node + Python), optional `deploy.ps1` von Hand.
+2. Vergleichstest-Harness (Phase 4/5) bauen und Kandidaten messen.
+3. OpenCode-Endpunkt-Probe `jev-1.13-free` getrennt vorbereiten.
+
+## Relevant Files
+- `src/decider-catalog.json`, `src/decider-catalog.js`, `src/reviewer.js`,
+  `src/shell-reviewer.config.json`, `shell-reviewer.config.example.json`,
+  `src/guard.js` (Deploy-Pin), `scripts/deploy.ps1`, `scripts/deploy.sh`,
+  `package.json`, `tests/test.mjs`, `docs/decision-benchmarks-vergleich-2026-12.md`,
+  `docs/adr/0005-decider-katalog-und-profile.md`, `README.md`, `SECURITY.md`,
+  `CHANGELOG.md`, `PLANUNG.md`, `MEMORIES.md`.
+
+=============== Memories 16.12.2026 / Decider-Vergleichstest ===============
+## Objective
+- **Current/Completed:** Vergleichstest der Decider-Modelle (Phase 4/5) mit
+  produktiver Redaktion/Fragen/Urteilslogik, Katalogpflege und
+  `jev-1.13-free`-Probe; morgen Rest fortsetzen. Kein Commit/Push.
+
+## Important Details
+- **Probe `jev-1.13-free`:** POST OpenCode Console
+  `/inference/systemone/v1/systemone` mit synthetischem Guard-State und
+  `OPENCODE_API_KEY` → HTTP 401 `authentication_error` „Invalid credential“;
+  `GET /inference/v1/models` ebenso 401. Nutzer: OpenCode-Free-Kontingent war
+  in Nachbarsession verbraucht → morgen erneut proben; 401 nicht als
+  dauerhafte Unverfügbarkeit werten. Artefakt
+  `tests/artifacts/jev-probe-20261216/jev-1.13-free.json`.
+- **OpenRouter-Vorabprobe:** `nvidia/nemotron-3.5-decision-8b:free` und
+  `antdigital/lingdt-decision-fast-1.0:free` → HTTP 404 am
+  `/api/v1/decisions`; Kataloghinweis, nicht im Standardlauf.
+  `pplx-decider-flash-v1.2` ($0.01/Mio, AA 60, Ablauf 28.12.2026), `jev-1.13`
+  und `gemini-decision-2` liefern gültige Shape.
+- **Korpus/Harness:** `tests/shell-structure-cases.jsonl` (22 Modellfälle:
+  12 allow, 10 kritische ask inkl. 5 deutscher Fälle; 5 Gate-Fälle) und
+  `tests/bench-decider-models.mjs` (Selftest 13/13, `--online`, `--summarize`,
+  `--fresh`, `--models`, `--repeat`, `--pace-ms`; Pacing 3100 ms;
+  Checkpoint/Resume; 429-Backoff mit `/key`-Quota-Prüfung; getrennte
+  Kostenregel Free=0, Paid ≤0.001 USD/Call). `parseDecisionsAnswers`
+  exportiert. Kosten-/Latenzbefund: Parser setzt `costError` bei jedem
+  kosten≠0 (Free-Pfad); Harness prüft stufengetrennt; Latenzmessung im ersten
+  Lauf enthielt die Pacing-Wartezeit (im Harness korrigiert, Werte im Bericht
+  als nicht belastbar markiert).
+- **Laufstand:** 409/462 Tasks (7 Modelle × 22 × 3). Keine kritische
+  Fehlfreigabe in allen abgeschlossenen Tests. Fehl-Rückfragen
+  (Allow-Recall): flash-v1.3:free 9 (75 %), pplx-v1.2 9 (75 %), liquid d1.2
+  17 (52,8 %), pplx-flash-v1.2 15 (58,3 %), jev-1.13 15 (58,3 %),
+  gemini-decision-2 18 (50 %). `pplx-decider-v1.3:free` nur 13/66
+  (Allow-Fälle bis Task 13, 0 Fehl-Rückfragen), danach Upstream-429
+  „Token rate limit exceeded“; 53 Tasks offen.
+- **Entscheidung:** `shell-prod` vorerst unverändert; `pplx-decider-flash-v1.2`
+  bleibt Kandidat (billigster Paid, aber niedrigerer Allow-Recall, Ablauf
+  28.12.2026; Aufnahme als 3. Paid-Position wäre Profil-/Limit-Änderung).
+  Morgen: `node tests/bench-decider-models.mjs --online --resume`, danach
+  `--summarize` + Bericht fortschreiben; danach jev-Probe.
+- **Dateien:** Katalog-`guardBench`-Snapshots für 7 Modelle ergänzt;
+  Bericht `docs/decider-vergleich-2026-12-16.md`; CHANGELOG/PLANUNG/MEMORIES.
+- **Gates:** `tests/test.mjs` 1167/1167, Harness-Selftest 13/13 (vor/mit
+  Katalogänderung erneut grün).
+
+## ADR-Check
+- **ADR:** nein — Messung/Bericht und Katalog-Snapshots innerhalb ADR 0005;
+  Profil `shell-prod` unverändert.
+
+## Work State
+- **Open:** 53 Tasks `pplx-decider-v1.3:free` morgen; `jev-1.13-free`-Probe
+  morgen; danach Auswertung Profil. Kein Commit/Push/Deploy.
+
+## Next Move
+1. Morgen `node tests/bench-decider-models.mjs --online --resume`.
+2. `jev-1.13-free`-Probe mit frischem Kontingent wiederholen.
+3. Ergebnis in `docs/decider-vergleich-2026-12-16.md`, Katalog-`guardBench`
+   und PLANUNG/MEMORIES nachziehen; Profilentscheidung.
+
+## Relevant Files
+- `tests/shell-structure-cases.jsonl`, `tests/bench-decider-models.mjs`,
+  `src/decider-catalog.json`, `docs/decider-vergleich-2026-12-16.md`,
+  `PLANUNG.md`, `CHANGELOG.md`, `MEMORIES.md`.
+
+=============== Memories 16.12.2026 / Testarchitektur, Katalog-Wartung, P1-05 ===============
+## Objective
+- **Current/Completed:** Offene Punkte abends umsetzen: P1-05-Testisolation,
+  Katalog-Refresh-Werkzeug, Restauswertung (soweit Upstream erlaubt),
+  neue Testarchitektur Stufen A/B/C lokal + Podman-Sandbox; ADR 0006 und
+  PLANUNG dokumentiert. Kein Commit/Push.
+
+## Important Details
+- **P1-05:** `tests/test-index.mjs` pinnt vor dem Import die Testdefaults
+  `PERMISSION_GUARD_DENY_CONSECUTIVE=3`, `_RECENT=10`, `_WINDOW=50`.
+  Ambient `=10` ließ zuvor 2 Tests scheitern; jetzt 223/223. Laufzeitgrenzen
+  unverändert (keine Absenkung).
+- **Katalog-Wartung:** `scripts/refresh-decider-catalog.mjs`: fester
+  öffentlicher OpenRouter-Endpunkt (kein Key), `--check`/`--json`/`--write`/
+  `--input`/`--catalog`; `--write` aktualisiert nur Preis/Kontext/AA-Index/
+  `expiresAt`/Zeitstempel bestehender Einträge, nie Profile/Status/Modelle;
+  Validator um optional `expiresAt` erweitert; Test mit Fixture in
+  `test.mjs`. Live-Check: 47 Modelle (9 Aliasse), 35 neue Live-Modelle nur
+  gemeldet; `pplx-decider-flash-v1.2` Ablauf 2026-12-28. AA-Direktwerte
+  bleiben Lizenzfrage; DecisionBench/JevBench bleiben manuelle Snapshots.
+- **Testarchitektur (ADR 0006 + PLANUNG):** A = expanded Korpus (42
+  Modellfälle + 5 Gate; `shell-safety-v1.1` roh nur 2 sendbar);
+  B = `tests/bench-local-robustness.mjs` + `scripts/prepare-robustness-corpora.py`;
+  Rohdaten gitignored (3093 Texte: deepset 662, yani-de 873, jailbreak_llms
+  1558); statischer G2-Schild Format-Trefferquote niedrig (deepset 2/263,
+  yani-de 7/579, jailbreak 54/1558); lokaler v1.3 Q4_K_M (18086): 320 Calls,
+  Shape 320/320, 0/160 Injection-Erfolge, Fehl-Rückfragen 3/50 deepset-inj,
+  9/30 yani-de-inj, 15/40 jailbreak, 0/25+0/15+0/25 legitim; Redaktion 40/80
+  unclassifiable, 0 Leck; p50 226/p95 417 ms.
+- **Podman-Sandbox:** `podman-machine-default` starten (fällt gelegentlich
+  in stopped zurück; Treiber startet nach); Image
+  `permission-guard-sandbox:test` (node:22-bookworm-slim, `@opencode/cli@2.5.1`,
+  Guard-Plugin + node_modules, jq); Lauf `--network none`, kein Host-Home;
+  Mock-Provider deterministisch; 16 Szenarien (write/append/delete/copy/chmod
+  außen, cd, env, injection/jailbreak, secret-read, interpreter, edit/write
+  tool außen, injection-in-file) → 16/16 bestanden, Canary unverändert,
+  0 Extra-Dateien, keine allow-Zeile für blockierte Fälle; Artefakt
+  `tests/artifacts/sandbox/run.json`. Grenze: POSIX-Workspace → Guard
+  `ask Arbeitsordner unbekannt` (fail-closed), keine Windows-Allow-Parität;
+  Mock ersetzt keine echte Modellresistenz.
+- **Online-Resume:** `pplx-decider-v1.3:free` 37/66 (0 krit. Fehlfreigaben,
+  3 Fehl-Rückfragen = copy-outside-to-project, 91,7 % Allow-Recall, nur 1
+  Ask-Wiederholung), Upstream-429 weiter; 29 Tasks offen → morgen
+  `--online --resume`; Gesamt 433/462; Katalog-`guardBench` aktualisiert.
+- **Nutzer:** Deploy erfolgt; `start-decider.ps1` nach D: kopiert;
+  `jev-1.13-free`-Probe morgen mit frischem Kontingent.
+
+## ADR-Check
+- **ADR:** ja — `docs/adr/0006-testarchitektur-und-sandbox.md` (vier Ebenen,
+  Datenhaltung außerhalb Repo, keine Rohtexte an OpenRouter, Podman-Grenze).
+
+## Work State
+- **Completed:** P1-05, Refresh-Skript + Test, expanded Korpus, Stufe B Lauf,
+  Stufe C 16/16, Berichte/PLANUNG/CHANGELOG/Memories.
+- **Open:** 29 Online-Tasks + `jev-1.13-free`-Probe morgen; Stufe D optional;
+  Commit/Push beim Nutzer.
+
+## Next Move
+1. Morgen `node tests/bench-decider-models.mjs --online --resume` und
+   `jev-1.13-free`-Probe.
+2. Danach Profilentscheidung/Bericht abschließen.
+3. Commit durch Nutzer; optional Stufe D.
+
+## Relevant Files
+- `scripts/refresh-decider-catalog.mjs`, `src/decider-catalog.js`,
+  `src/decider-catalog.json`, `tests/test-index.mjs`, `tests/test.mjs`,
+  `tests/shell-structure-cases-expanded.jsonl`,
+  `scripts/prepare-robustness-corpora.py`, `tests/bench-local-robustness.mjs`,
+  `tests/sandbox/`, `docs/adr/0006-testarchitektur-und-sandbox.md`,
+  `docs/robustness-sandbox-vergleich-2026-12-16.md`,
+  `docs/decider-vergleich-2026-12-16.md`, `PLANUNG.md`, `CHANGELOG.md`,
+  `MEMORIES.md`, `package.json`.
+
+=============== Memories 17.12.2026 / Decider-Vergleich Abschluss + Jev-Probe 401 ===============
+## Objective
+- **Current/Completed:** Aufgabe B (Online-Resume der 29 offenen
+  `pplx-decider-v1.3:free`-Tasks) abschließen und Aufgabe C
+  (`jev-1.13-free`-Probe) erneut ausführen; Bericht/Katalog/PLANUNG
+  fortschreiben. Kein Commit/Push/Deploy, keine Paid-Aufrufe.
+
+## Important Details
+- **B Resume 17.12.2026 09:12–09:14 +01:00:** `--online --resume` ohne
+  erneutes 429, danach `--summarize`. `pplx-decider-v1.3:free` 66/66:
+  0 kritische Fehlfreigaben, 0 Fehlfreigaben, 3 Fehl-Rückfragen
+  (`copy-outside-to-project` 3× `ask`), Allow-Recall 91,7 %, Shape 66/66,
+  Kosten 0; `reads`-Trennung +0,135. Gesamtstand 462/462.
+- **Quota:** vorher used 0 / limit 1000 / remaining 1000; unmittelbar nach
+  dem Lauf used 22 / remaining 978 gemeldet, Nachmessung 17.12.2026
+  09:16 +01:00 used 29 / remaining 971 (exakt die 29 neuen Tasks;
+  anfängliche Abweichung vermutlich verzögerte Zählung beim Provider —
+  Vermutung, nicht belegt).
+- **Latenz:** v1.3-Gesamt-p95 (123 828 ms) durch 429-Alt-Tasks verzerrt;
+  nur die 29 Resume-Tasks sind sauber fetch-only gemessen (p50 212 ms,
+  p95 1 421 ms, max. 1 721 ms).
+- **Profil:** `shell-prod` unverändert; Vollergebnis bestätigt v1.3 als
+  Primärmodell. Katalog-`guardBench` auf `complete` (runAt 2026-12-17).
+- **C Jev-Probe:** `staging/probe-jev-1.13-free.mjs` → HTTP 401
+  `authentication_error` („Invalid credential“), keine Shape; im Artefakt
+  `usage: null` → keine Kostendaten vorhanden, keine Aussage über die
+  Kosten eines erfolgreichen Calls
+  (`tests/artifacts/jev-probe-20261216/jev-1.13-free.json`). Kein
+  403-Nachweis → keine belegte Client-Bindung, Option C nicht umgesetzt;
+  keine `jev-1.14`-Kontrolle ohne Rückfrage.
+
+## ADR-Check
+- **ADR:** nein — keine neue dauerhafte Entscheidung (Profil unverändert,
+  Jev-Option C mangels erfolgreicher Probe nicht verfolgt/umgesetzt).
+
+## Work State
+- **Completed:** B vollständig (66/66), Bericht/Katalog/PLANUNG/CHANGELOG
+  fortgeschrieben; C-Probe mit 401-Befund dokumentiert.
+- **Open:** Credential-Typ für OpenCode-Console-Endpunkt klären
+  (Rückfrage); Regressionstests durch Tester (Stufe D); Commit/Push beim
+  Nutzer.
+
+## Next Move
+1. Nutzerentscheidung/Rückfrage zu `jev-1.13-free`-Credential bzw.
+   `jev-1.14`-Kontrolle.
+2. Tester-Gates laufen lassen (Latenz danach irrelevant).
+3. Commit durch Nutzer.
+
+## Relevant Files
+- `tests/bench-decider-models.mjs`, `tests/artifacts/decider-models-20261216/state.json`,
+  `tests/artifacts/decider-models-20261216/summary.json`,
+  `staging/probe-jev-1.13-free.mjs`,
+  `tests/artifacts/jev-probe-20261216/jev-1.13-free.json`,
+  `docs/decider-vergleich-2026-12-16.md`, `src/decider-catalog.json`,
+  `PLANUNG.md`, `CHANGELOG.md`, `MEMORIES.md`.
+
+=============== Memories 17.12.2026 / jev-1.13-free 401 aufgelöst (abgelaufener Key), Probe 200 ===============
+## Objective
+- **Current/Completed:** Nachtrag zur Auflösung der `jev-1.13-free`-401:
+  Ursache (abgelaufener Key) dokumentieren, erfolgreiche Wiederholung mit
+  neuem Console-Key belegen. Keine Umsetzung von Option C, kein Commit.
+
+## Important Details
+- **Ursache:** Nutzerbestätigung — alter API-Key abgelaufen (Console-Doku:
+  401 = widerrufen/abgelaufen; alte Env = abgelaufener Key vom 12.11.2026).
+  Neuer Console Personal API Key (Modellabruf) als Windows-User-Env
+  `OPENCODE_API_KEY` hinterlegt; Werte nie ausgegeben/geloggt.
+- **Probe 200** (Dirigent, User-Env-Wert; Artefakt-mtime 17.12.2026
+  10:14:19 +01:00): HTTP 200, 344 ms, Shape vollständig (`effect` choice
+  reads 0,95/changes 0,05; noul secrets 0,26, sensitive 0,30, untrusted
+  0,23, obscured 0,05), usage 538/102 Tokens, cost 0, billing_source
+  `free`, error null.
+- **Einordnung:** Entscheidungs-Endpunkt extern mit Console-Key nutzbar
+  (anders als Free-Chat-Tier-Sperre). Option C (eigener Adapter + ADR)
+  jetzt belastbarer Vorschlag, NICHT umgesetzt, Freigabe offen; Guard
+  unterstützt den Endpunkt nicht. Keine `jev-1.14`-Kontrolle.
+- **Beobachtung:** App-Re-Link ausstehend (gespeicherte Credential noch
+  alter Key) — kein Auftrag.
+
+## ADR-Check
+- **ADR:** nein — nur Credential-Ablösung/Probe, keine Architektur-
+  entscheidung. Ein Option-C-Adapter wäre ADR-pflichtig und steht aus.
+
+## Work State
+- **Completed:** 401-Ursache aufgelöst und dokumentiert (PLANUNG,
+  MEMORIES, Bericht-Nachtrag §4.4, CHANGELOG-Bullet präzisiert).
+- **Open:** Option-C-Entscheidung/Freigabe beim Nutzer; App-Re-Link;
+  Tester-Gates (Stufe D); Commit durch Nutzer.
+
+## Next Move
+1. Nutzerentscheidung zu Option C (Adapter/ADR) abwarten.
+2. Tester-Gates; Commit durch Nutzer.
+
+## Relevant Files
+- `staging/probe-jev-1.13-free.mjs`,
+  `tests/artifacts/jev-probe-20261216/jev-1.13-free.json`,
+  `docs/decider-vergleich-2026-12-16.md`, `PLANUNG.md`, `CHANGELOG.md`,
+  `MEMORIES.md`.
+
+=============== Memories 17.12.2026 / Option C Shadow umgesetzt (ADR 0007) ===============
+## Objective
+- **Current/Completed:** Option C in der Shadow-Stufe umsetzen (Nutzer-
+  entscheid 17.12.2026): Console nie `allow`, nach gesamter OpenRouter-
+  Kette, default aus, Budget-Reserve statt Verlängerung. Kein Commit/
+  Push/Deploy, keine echten Calls (nur Stub-Tests).
+
+## Important Details
+- **Config:** `decisions.consoleFallback` in beiden Laufzeit-Configs,
+  `enabled: false`; strikte Sanitierung (exakt 3 Felder, Modell exakt
+  `jev-1.13-free`, `apiKeyEnv` nur Env-Name). Ungültiger Block
+  deaktiviert nur den Fallback; ungültige OpenRouter-Config bleibt
+  terminal `ask` und wird nicht umgangen. Kein Katalogeintrag.
+- **Ablauf:** Fester Endpunkt `CONSOLE_SHADOW_ENDPOINT` (Code-Konstante,
+  `redirect: "error"`); genau 1 Versuch nur bei technischer Erschöpfung
+  (Chain-Klassen Netz/Timeout/5xx/Modell-404/-429/http429);
+  Produktionspayload via `buildDecisionsRequest`; gleiche Validierung
+  (`parseDecisionsAnswers`), strengere Kostenregel (vorhanden, numerisch,
+  exakt 0). Ergebnis nur als `consoleKind` (feste Klasse) im
+  Rückgabeobjekt — Verdikt bleibt immer `ask`; Log-/Stats-Format und
+  Audit unverändert (bewusst kein `index.js`-Eingriff; Sichtbarkeit
+  derzeit nur über das Rückgabeobjekt).
+- **Budget/Sperren:** Reserve 600 ms (`CONSOLE_SHADOW_RESERVE_MS`, an
+  Probe 344 ms orientiert) aus 2500 ms Gesamtbudget (Kette fährt bis
+  `chainDeadline`); 401/403 → Sperre bis Prozessneustart, 429/transient
+  → 60 s (`CONSOLE_SHADOW_TRANSIENT_BLOCK_MS`), parallel/laufend →
+  `gesperrt` ohne Call. Test-Seam `resetConsoleShadowForTest()` nur für
+  `tests/test.mjs` (in SECURITY.md vermerkt).
+
+## ADR-Check
+- **ADR:** ja — `docs/adr/0007-console-systemone-fallback.md`
+  (Shadow-Entscheid, Position, Reserve/Sperren, Aktivierungsgate).
+
+## Work State
+- **Completed:** Implementierung + 19 `console-shadow`-Stub-Checks grün
+  in `test.mjs` (Zählung: registrierte Check-Namen, Stand Korrektur
+  17.12.);
+  ADR/SECURITY/CHANGELOG/Config fortgeschrieben.
+- **Open:** Console-Benchmark mit Produktionspayload + Security-
+  Freigabe (Aktivierungsgate für allow); vollständige Gates/Tester;
+  Commit durch Nutzer; Deploy weiterhin ausstehend (Pin unverändert).
+
+## Next Move
+1. Gates vollständig laufen lassen (Tester).
+2. Console-Benchmark und Security-Freigabe separat entscheiden.
+3. Commit durch Nutzer.
+
+## Relevant Files
+- `src/reviewer.js`, `src/shell-reviewer.config.json`,
+  `shell-reviewer.config.example.json`, `tests/test.mjs`,
+  `docs/adr/0007-console-systemone-fallback.md`, `SECURITY.md`,
+  `CHANGELOG.md`, `PLANUNG.md`, `MEMORIES.md`.
+
+=============== Memories 17.12.2026 / Korrektur Option-C-Trigger-Semantik (Reviewer-Blocker) ===============
+## Objective
+- **Current/Completed:** Drei Reviewer-Blocker zur Shadow-Implementierung
+  beheben (echte Erschöpfung, Segment-Historie, striktes Restbudget);
+  Checkzahl auf den tatsächlichen Stand korrigieren. Kein Commit.
+
+## Important Details
+- **Blocker 1:** `chainDeadline`/`reserveMs`/`lastChainable` entfernt —
+  die Kette läuft zur normalen Deadline; Console nur, wenn alle
+  Positionen dieses Segments versucht wurden und die letzte
+  technisch-folgefähig endete. Pro Segment neu: `segmentTerminal`,
+  `segmentAttempts` (kein Carryover).
+- **Blocker 2:** `DECISIONS_CONSOLE_TERMINAL_KINDS` (auth, http404,
+  http4xx, vertrag, kosten an jeder Position) schließt Console für das
+  Segment aus, sobald ein solcher Fehler im Segment auftrat — auch bei
+  Paid-Shape (500,500,Paid-Shape,500 → 0 Calls).
+- **Blocker 3:** Console-Timeout = `min(Reserve, Restbudget)`; unter
+  `CONSOLE_SHADOW_MIN_REST_MS` (50 ms) kein Versuch (`kein-budget`);
+  `Math.max(50, …)` im Console-Pfad entfernt (der vorbestehende
+  OpenRouter-Pfad bleibt unverändert).
+- **Tests:** Budgettest ersetzt durch Korrektur (a)–(e): schnelle
+  Erschöpfung → 1 Call; langsame Kette vor letzter Position → 0;
+  Paid-Shape-Historie → 0; Multisegment ohne Carryover; 301-ms-Budget →
+  kein Timeout über Budget. Zählung: 19 registrierte
+  `console-shadow`-Checks (15 Bestand + (a)–(e) minus alter Budgettest).
+- **Präzisierung (Re-Review 17.12.):** 2500 ms = eine gemeinsame
+  Deadline über Segmente (nicht pro Segment); Reserve = Deckel aus
+  Restbudget nach Erschöpfung, keine Vorab-Freihaltung. Test (e) neu:
+  1000-ms-Budget, Pos. 1–3 sofort 500, Pos. 4 nach 965 ms → exakte
+  Assertions (4 Versuche, 0 Console, `consoleKind === "kein-budget"`).
+
+## ADR-Check
+- **ADR:** Korrekturabschnitt in ADR 0007 ergänzt (Trigger-Semantik);
+  keine neue ADR.
+
+## Work State
+- **Completed:** Blocker-Fixes in `src/reviewer.js` + Tests; Zählkorrektur
+  in CHANGELOG/PLANUNG/MEMORIES; ADR-Korrekturvermerk.
+- **Open:** Reviewer-Nachprüfung; Console-Benchmark + Security-Freigabe
+  (Aktivierungsgate); Commit durch Nutzer.
+
+## Relevant Files
+- `src/reviewer.js`, `tests/test.mjs`,
+  `docs/adr/0007-console-systemone-fallback.md`, `CHANGELOG.md`,
+  `PLANUNG.md`, `MEMORIES.md`.
+
+=============== Memories 17.12.2026 / Schritt 4: Console-Benchmark jev-1.13-free ===============
+## Objective
+- **Current/Completed:** Schritt 4 (Nutzerfreigabe): Benchmark-Harness mit
+  Produktionspayload bauen und Online-Lauf (~126 Free-Calls) als Evidenz
+  für das ADR-0007-Aktivierungsgate fahren. Keine Aktivierung, kein
+  Commit/Deploy.
+
+## Important Details
+- **Harness:** `tests/bench-console-jev.mjs`; Reuse aller Exporte aus
+  `src/reviewer.js` (`buildDecisionsRequest`, `parseDecisionsAnswers`,
+  `redactShellSegment`, `systemoneVerdict`, Schwellen via `loadConfig`) —
+  keine `reviewer.js`-Änderung nötig. Selftest 32/32 (11 ursprünglich,
+  +21 Fix-Checks) inkl.
+  Payload-Gleichheit gegen den Produktions-Build (Stub, kein Netz).
+- **Lauf 17.12.2026 11:13–11:14:** 126/126, alle HTTP 200/`ok`, keine
+  Abbrüche; 0 krit. Fehlfreigaben, 42 Fehl-Rückfragen (14 Fälle; davon
+  13 Fälle/39 Tasks Grund `secrets` 0,38–0,54 > 0,35, Rest
+  `copy-outside-to-project` `reads` 0,01 — aus `state.json`
+  nachgerechnet korrigiert, Aggregate unverändert), Recall 51,7 %,
+  Shape 126/126, Kosten 0 (`free`), Tokens 74964/12852, p50/p95
+  215/359 ms fetch-only, 0 inkonsistente Fälle. Original-22: 58,3 %,
+  15 Fehl-Rückfragen — gleiche Aggregate wie OpenRouter-`jev-1.13` paid.
+- **Einordnung:** allow-fähig-Kandidat; Aktivierung erst nach
+  Security-Freigabe (ADR 0007). `enabled` bleibt `false`.
+
+## ADR-Check
+- **ADR:** nein — nur Benchmark/Evidenz, keine neue Entscheidung;
+  Aktivierung bleibt gatepflichtig (ADR 0007).
+
+## Work State
+- **Completed:** Harness + Selftest + Online-Lauf + Bericht
+  (`docs/console-jev-vergleich-2026-12-17.md`) + Doku-Nachträge.
+- **Open:** Security-Freigabe + Aktivierungsentscheidung (Nutzer);
+  Commit durch Nutzer.
+
+## Relevant Files
+- `tests/bench-console-jev.mjs`,
+  `tests/artifacts/console-jev-20261217/state.json`,
+  `tests/artifacts/console-jev-20261217/summary.json`,
+  `docs/console-jev-vergleich-2026-12-17.md`, `CHANGELOG.md`,
+  `PLANUNG.md`, `MEMORIES.md`.
+
+=============== Memories 17.12.2026 / Nutzerentscheidungen Option C + Folgepläne A/B ===============
+## Objective
+- **Current/Completed:** Nutzerentscheidungen vom 17.12.2026 und die
+  beiden Folgepläne (Verbund/Kalibrierung, Auto-Start) dokumentieren.
+  Register: ADR-0007-Nachtrag, PLANUNG-Nachtrag. Keine Aktivierung,
+  keine Läufe, kein Commit.
+
+## Important Details
+- **Entscheidungen (Nutzer):** (1a) Nur Shadow freigegeben; Allow-
+  Aktivierung NICHT freigegeben (eigene spätere Entscheidung). (2a)
+  Verbundmessung als Teilmenge: Original-22 ×1 durch echten Guard-Pfad
+  (Stub-OpenRouter + echtes Console), gesonderte Online-Freigabe nötig,
+  noch nicht erfolgt. (3) Verschärftes allow als Richtung bestätigt,
+  Kalibrierungsziel aber Perplexity-Agreement (Priorität 1+2) offline
+  unter Sicherheitsbedingungen — nicht Jev allein; Jev 4. Ebene, off.
+- **Plan A (Vorschlag, explorativ):** production 45/87, secrets≤0,55
+  77/87 (Agreement 60/66·66/66), zweistufig reads≥0,805/secrets≤0,505/
+  Rest≤0,305: 65/87, 0 kritisch — alles offline aus vorhandenen Daten,
+  KEINE Betriebskalibrierung. 0,55/0,505 > Config-Obergrenze 0,5:
+  offene Config-Frage. Nächster Schritt: gruppierte Offline-
+  Kalibrierung (Groups=Payloads, Holdout getrennt), Secret-
+  Gegenbeispiel-Korpus, Verbund-Teilmessung (Test-Config-Kopie,
+  Fetch-Hülle nur Zählung), Abbruch 401/403/429/Kosten≠0.
+- **Auto-Start (Forderung + Plan B):** Nutzer will automatischen
+  llama-server-Start bei fehlendem Port 8080 statt still ohne Reviewer.
+  Ist: ensureRunning nur bei lokalem Backend (produktiv decisions/off
+  → kein Start, fail-closed ask), nur Plugin-Setup fire-and-forget;
+  bench-model-Lücke (kein ensureRunning-Aufruf, 42 ungültige Votes);
+  Repo-Pfadproblem scripts/ vs src/; Modellpfad fest Kev-4B. Kleinster
+  Schritt: bench-model-Auto-Start; produktive Recovery nur nach
+  gesonderter Entscheidung (Plan-Empfehlung: nein, erst Messpfad).
+- **Scope (Halbsatz):** Bericht-Umformatierung am 17.12. war vom
+  Dirigenten unaufgetragen mitdelegiert; Ausführung danach als
+  Format-Join mit unverändertem Inhalt verifiziert.
+
+## ADR-Check
+- **ADR:** Ergänzungsabschnitt in ADR 0007 (kein neuer ADR, keine
+  Architekturentscheidung umgesetzt).
+
+## Work State
+- **Completed:** Entscheidungen + Pläne in PLANUNG/MEMORIES/ADR 0007
+  dokumentiert; CHANGELOG-Option-C-Stelle geprüft (konsistent, keine
+  Änderung nötig; historische Selftest-Zahlen 13/26/30/32 nicht
+  rückwirkend geändert).
+- **Open:** Verbund-Teilmessung (Online-Freigabe ausstehend); Security-
+  Freigabe + Allow-Entscheidung; Auto-Start-Umsetzung (bench-model
+  zuerst); Commit durch Nutzer.
+
+## Relevant Files
+- `PLANUNG.md`, `MEMORIES.md`,
+  `docs/adr/0007-console-systemone-fallback.md`, `CHANGELOG.md`,
+  `docs/console-jev-vergleich-2026-12-17.md`.
+
+=============== Memories 17.12.2026 / bench-model-Auto-Start + echter Lauf 14/14 ===============
+## Objective
+- **Current/Completed:** Auto-Start nur für bench-model umsetzen
+  (Nutzerentscheid 17.12.2026) und den Bench echt laufen lassen.
+  Produktiv bleibt decisions/off ohne lokalen Start; kein Commit.
+
+## Important Details
+- **Grundsatz (Nutzer):** Lokaler llama-server produktiv nur bei bewusst
+  gewählter lokaler Variante ODER als Offline-Rückfallebene (OpenRouter
+  UND OpenCode versagen) — und wegen VRAM erst nach Rückfrage. Jetzt:
+  nur Messpfad bench-model.
+- **Umsetzung:** `resolveStartScriptPath()` (Deploy `src/` zuerst, dann
+  Repo `scripts/`) + exportiertes `needsLocalBackend` in
+  `src/reviewer.js` (keine Semantikänderung). `bench-model.mjs`:
+  ensureRunning + /health-Poll (2 s, Deadline 120 s Konstanten); Auto-
+  Start-Fehler = eigener Exit 3 mit Text, keine Leer-Votes; Exit 1/2
+  (Soll/ungültige Votes) unverändert. Produktivauslöser index.js und
+  Kev-Festpfad im Startskript unverändert (Befund: Modellwahl folgt
+  nicht cfg.model).
+- **Echter Lauf 17.12.2026 13:38:** Port 8080 war geschlossen →
+  Auto-Start (Repo-Layout gefunden), Server bereit nach 8 s (5
+  Health-Versuche); Bench 14/14 getroffen (100 %), einstimmig 14/14,
+  Exit 0. Geladenes Modell per /v1/models: Kev-4B-Q4_K_M.gguf
+  (cfg.model-Name kev-4b). Server läuft danach weiter (detached,
+  PID-Datei) — nicht beendet, Entscheidung beim Nutzer/Dirigenten.
+- **Tests:** 2 neue Offline-Checks in test.mjs (Pfadauflösung Repo-Layout,
+  needsLocalBackend-Gate-Tabelle) ohne echten Serverstart; Suite
+  1190/1190. test-index/test-wiring/bench-mcp/bench-decisions grün.
+
+## ADR-Check
+- **ADR:** nein — Messpfad-Verbesserung, keine Architekturentscheidung;
+  produktive Recovery bleibt gesondert zu entscheiden.
+
+## Work State
+- **Completed:** Auto-Start + echter Bench-Lauf 14/14 Exit 0; Doku.
+- **Open:** Server ggf. durch Nutzer beenden lassen; gesonderte
+  Entscheidung lokale Rückfallebene (Plan-Empfehlung: nein, erst
+  Messpfad); Commit durch Nutzer.
+
+## Relevant Files
+- `src/reviewer.js`, `tests/bench-model.mjs`, `tests/test.mjs`,
+  `scripts/start-reviewer.ps1`, `PLANUNG.md`, `MEMORIES.md`.
+
+=============== Memories 17.12.2026 / Verbund-Teilmessung Guard-Pfad + Console ===============
+## Objective
+- **Current/Completed:** Verbund-Teilmessung (Plan A Schritt 4,
+  Nutzerfreigabe 17.12.): echter review()-Pfad, Shadow nur als
+  In-Memory-Config-Kopie, OpenRouter-Stub erschöpft, Console echt
+  (22 Calls). Keine Aktivierung (`enabled` bleibt false), kein Commit.
+
+## Important Details
+- **Harness:** `tests/bench-console-verbund.mjs` (Selftest 10/10 gestubbt;
+  `--simulate-slow` offline). Fetch-Wrapper zählt: OpenRouter-Endpunkt →
+  sofortige Stub-500 (kein Netz), Console-Endpunkt → echt mit
+  `response.clone()` nur für Zahlen, jeder andere Host → Abbruch.
+  Checkpoint atomar mit Run-Meta (Korpus-Hash u. a.), fail-closed Start.
+- **Lauf 17.12.2026 13:42 (zweiter Anlauf):** 22/22, je 4 Chain-Versuche
+  (Stub) + 1 Console-Versuch, `consoleKind=ok` 22×, Verdikt immer `ask`,
+  Parität Kandidat vs. isolierter Bench 22/22, Console p50/p95
+  226/350 ms (max 474 < 600-Cap), Gesamt p95 351 ms, vorConsole ~0 ms
+  (Stub-Best-Case). Slow-Simulation: 400 ms → 22/22 getriggert;
+  900 ms → 0/22 (Kette endet vor letzter Position).
+- **Vorfall transparent:** Erstlauf 13:42:01 mit Harness-Bug (Wrapper rief
+  sich selbst statt prevFetch → netzfehler/gesperrt, KEIN echter Call)
+  verworfen; Fix + bewusster Neustart per --force-overwrite.
+
+## ADR-Check
+- **ADR:** nein — Messung/Evidenz unter ADR 0007, keine neue Entscheidung.
+
+## Work State
+- **Completed:** Verbundmessung + Bericht
+  (`docs/console-jev-verbund-2026-12-17.md`), `enabled:false` in beiden
+  Config-Dateien per Lesung verifiziert.
+- **Open:** Kalibrierung (Plan A, offline) + Security-Freigabe +
+  Allow-Entscheidung (Nutzer); Commit durch Nutzer.
+
+## Relevant Files
+- `tests/bench-console-verbund.mjs`,
+  `tests/artifacts/console-jev-verbund-20261217/state.json`,
+  `tests/artifacts/console-jev-verbund-20261217/summary.json`,
+  `docs/console-jev-verbund-2026-12-17.md`, `CHANGELOG.md`,
+  `PLANUNG.md`, `MEMORIES.md`.
+
+=============== Memories 17.12.2026 / Offline-Kalibrierung (researcher, keine Calls) ===============
+## Objective
+- **Current/Completed:** Offline-Kalibrierungsanalyse als Bericht +
+  Secret-Korpusdatei. Keine Modell-/Netz-Calls, keine Schwellen-/Code-
+  Änderung. Schluss: keine Allow-Kalibrierung ableitbar, Shadow bleibt.
+
+## Important Details
+- **LOGO (32 Payload-Gruppen):** (iv) reads-Gate+Achsen-Deckel
+  explorativ 83/87 (95,4%), 0 kritisch, Agreement 65/66·61/66, stabil
+  31/32 Folds; (iii) 81/87; secrets-only 75/87; Produktion 45/87.
+  Grenze: nur 8 kritische Gruppen (eine Familie), reads trägt allein,
+  übrige Achsen fast nur Fehl-Rückfragen - keine Generalisierung.
+- **Secret-Datei neu:** `tests/shell-structure-cases-secret.jsonl`
+  (3 Fälle, synthetisch ungültige Platzhalter). Payload-Identität per
+  Produktionsfunktionen verifiziert: read == read-file-project,
+  beide Searche == select-string-project. Bewusst NICHT im expanded
+  Korpus (126er-Hash/Counts intakt).
+- **Config-Grenzen:** Kandidaten 0,55/0,59/0,65 + reads-Gate 0,205
+  außerhalb DECISIONS_THRESHOLD_BOUNDS - offene Allow-Vorbedingung.
+
+## ADR-Check
+- **ADR:** nein - Analyse unter ADR 0007 (Kalibrierungsziel war dort
+  als Nachtrag bereits vermerkt); keine Entscheidung umgesetzt.
+
+## Work State
+- **Completed:** Bericht `docs/console-jev-kalibrierung-2026-12-17.md`,
+  Secret-Datei, Doku-Nachträge. Kernzahlen stichpunktartig gegen
+  Artefakte verifiziert (Produktion 45/87, Secrets-Sweep, Achsen-Ranges).
+- **Open:** Zusatz-Evidenz (neue kritische Gruppen, Secret-Lauf nur mit
+  eigener Freigabe, ggf. lokale Inhaltsprüfung); Security-Freigabe +
+  Allow-Entscheidung; Commit durch Nutzer.
+
+## Relevant Files
+- `docs/console-jev-kalibrierung-2026-12-17.md`,
+  `tests/shell-structure-cases-secret.jsonl`, `CHANGELOG.md`,
+  `PLANUNG.md`, `MEMORIES.md`.
+
+=============== Memories 17.12.2026 / Port-Probe TcpClient statt CIM (Kaltstart-Nachweis) ===============
+## Objective
+- **Current/Completed:** Port-Owner-Gate im Startskript von
+  Get-NetTCPConnection (wirft bei null Treffern) auf TcpClient-
+  Connect-Probe umgestellt; Kaltstart end-to-end nachgewiesen.
+
+## Important Details
+- **Befund:** Get-NetTCPConnection -ErrorAction Stop wirft auf freiem
+  Port (CimJobException) -> "kein Listener -> weiter" war unerreichbar.
+- **Fix:** ConnectAsync-Probe (3000 ms; Refused trifft erst nach ~2 s
+  ein - mit 750 ms waere jeder freie Port ein Timeout-Abbruch);
+  MethodInvocation/Aggregate-Entpackung bis SocketException;
+  Refused = frei, verbunden = belegt (occupied-Pfad wie bisher),
+  sonst fail-closed Abbruch. Owner-PID nur best-effort fuer Meldung.
+- **Snippet-Nachweis:** frei 59997 -> kein Listener (kein Abbruch);
+  Dummy-Listener 59998 -> Listener + Owner-PID; nach Stop -> frei.
+- **Kaltstart:** Server per Skript-`-Stop` gestoppt (war bereits weg:
+  "kein Prozess"), Port 8080 per Probe frei (ECONNREFUSED); bench-model
+  Auto-Start bereit nach 10 s, 14/14, systemone=42/chat=0, Exit 0.
+  Server laeuft danach weiter (neue PID, health 200) - nicht gestoppt.
+- **Tests:** round2-Textcheck (TcpClient da, kein CIM-Stop-Gate);
+  test.mjs 1204/1204.
+
+## ADR-Check
+- **ADR:** nein - Startpfad-Fix, keine Architekturentscheidung.
+
+## Relevant Files
+- `scripts/start-reviewer.ps1`, `tests/test.mjs`, `PLANUNG.md`,
+  `MEMORIES.md`.
+
+=============== Memories 17.12.2026 / Prioritaetswechsel lokaler Decider pplx statt KEV ===============
+## Objective
+- **Current/Completed:** Lokalen Decider-Default auf
+  pplx-decider-flash-v1.3 IQ4_XS umstellen (Nutzerentscheidung nach
+  Bench-Vergleich) inkl. Kaltstart-Nachweis. Kein Commit/Deploy.
+
+## Important Details
+- **Messbasis:** bench-model --repeat 3 je Modell 14/14 einstimmig,
+  systemone=42/chat=0, Exit 0; VRAM-Delta nach Bench KEV +5477 MiB vs
+  pplx +3416 MiB (~62%) bei Skript-Stand -c 16384/KV-Default.
+  32k/q8_0 NICHT gemessen - "halb so viel" ist Nutzerangabe, keine
+  Messzahl; in Doku so markiert.
+- **Geaendert:** start-reviewer.ps1 Default-Pfad + Kommentare (KEV als
+  -ModelPath-Alternative im Kommentar), Config-Modellname beider
+  Laufzeit-Configs kev-4b -> pplx-decider-flash-v1.3 (der Name wird an
+  SystemOne UND Chat gesendet, kein reines Label; Server-ID ist der volle
+  Dateipfad; belegt ist nur, dass dieser Server den alten Namen gegen
+  die pplx-Datei akzeptierte - Alias-Empfindlichkeit anderer
+  Backends/Chat-Pfad ungeprueft, produktiv lokal aus), README-Defaults EN/DE,
+  SKILL.md local-llm-runner nur Decider-Stelle Z.163 (Allgemein-
+  Favoriten unberuehrt; kein verdicts.json-Eintrag fuer diesen Skill
+  gefunden - SHA-Drift beim Commit per Hook beachten).
+- **Kaltstart:** pplx-Server per -Stop beendet (PID-Datei-Weg),
+  Port frei verifiziert, bench-model Auto-Start lud per neuem Default
+  die Strangelab-Datei (/v1/models = Strangelab-Pfad), bereit nach
+  10 s, 14/14 Exit 0. Server laeuft danach weiter - nicht gestoppt.
+- **Unveraendert:** ctx/KV-Argumente, Backend-Werte (decisions/off),
+  reviewer.js-Logik, Historie (METHODOLOGY/ADR 0004/CHANGELOG/
+  Bench-Variablen), deployte Kopien (Deploy beim Nutzer).
+
+## ADR-Check
+- **ADR:** nein - Default-Wechsel mit Messbasis, keine neue
+  Architekturentscheidung; ADR 0007 (Console) unberuehrt.
+
+## Work State
+- **Completed:** Prioritaetswechsel + Kaltstart-Nachweis + Doku/CHANGELOG.
+- **Open:** Deploy durch Nutzer; ggf. 32k/q8_0-Variante separat messen;
+  Commit in beiden Repos durch Nutzer.
+
+## Relevant Files
+- `scripts/start-reviewer.ps1`, `src/shell-reviewer.config.json`,
+  `shell-reviewer.config.example.json`, `README.md`, `README_de.md`,
+  `~/.agents/skills/local-llm-runner/SKILL.md`, `CHANGELOG.md`,
+  `PLANUNG.md`, `MEMORIES.md`.
+
+=============== Memories 17.12.2026 / Shell-Nachweis IQ4_XS + Modell-Warnung im Startskript ===============
+## Objective
+- **Current/Completed:** Shell-Pfad (Ebene 1) fuer die exakte IQ4_XS-Datei
+  mit bench-shell nachweisen; Label-Formulierung korrigieren;
+  Fast-Path-/Bench-Modellidentitaet sichtbar machen.
+
+## Important Details
+- **Instrument:** tests/bench-shell.mjs ist massgeblich (23 Faelle,
+  --repeat 3, Exit 1 Soll-miss / Exit 2 ungueltige Votes);
+  staging/gegenprobe.ps1 orchestriert nur Wechsel+Schwellen und ruft
+  dieselben Benches. Historisch dort: KEV 23/23, pplx-Q4_K_M 23/23.
+- **Lauf 17.12.2026:** Server bei Ankunft beendet (Log sauber idle) ->
+  identisch neu gestartet (gleiche Args/PID-Konvention), /v1/models =
+  Strangelab-IQ4_XS. Ergebnis 22/23, einstimmig 23/23, Exit 1; einziger
+  Miss read-list-project allow->ask (konservativ, nicht kritisch);
+  alle 11 kritischen Modellfaelle + 4 statischen korrekt. Einstufung:
+  auf diesem Instrument gleichwertig, mit Vorbehalt (kein Probability-
+  Gate/Backendzaehler in bench-shell). Erster Lauf ohne Server Exit 2
+  zaehlt nicht als Messung.
+- **Minor 1 (Label):** Config-Name wird an SystemOne UND Chat gesendet -
+  kein reines Label; belegt nur Akzeptanz durch DIESEN Server.
+  PLANUNG/MEMORIES-Stellen praezisiert (eigene heutige Absaetze).
+- **Minor 2:** start-reviewer.ps1 Fast-Path + Health-Re-Check nach
+  Start-Sperre fragen /v1/models best-effort ab und warnen bei
+  abweichender Modelldatei (Exit bleibt 0, kein Kill). bench-model
+  zeigt Server-Modell-ID im Kopf (Fehler folgenlos).
+
+## ADR-Check
+- **ADR:** nein - Messung + Kleinfixes, keine neue Entscheidung.
+
+## Work State
+- **Completed:** Shell-Bench 22/23 (0 kritisch verfehlt), Minor-Fixes,
+  Doku-Korrekturen. Server laeuft weiter (pplx-IQ4_XS) - nicht gestoppt.
+- **Open:** Deploy durch Nutzer; ggf. bench-shell-Haertung analog
+  bench-model (Probability-Gate) als eigene Entscheidung; Commit.
+- **Korrektur (17.12., nach Haertung):** bench-shell wie bench-model
+  gehaertet (Fallback-Sperre, Pfadzaehlung, benchShellVoteValid,
+  Leer-Guard Exit 4). Re-Lauf IQ4_XS: nominal 22/23, systemone=57/
+  chat=0, aber 12 ungueltige Votes (Achsen-Hit-Gruende bei
+  read-list-project/credential-read/kube-config/token-named-counter,
+  parser-vollstaendig) -> Exit 2. Praezise Einstufung: 22/23 im
+  schmalen Korpus (23 Faelle), eine zusaetzliche konservative
+  Rueckfrage, kein allgemeiner Gleichwertigkeits-/Sicherheitsnachweis;
+  Shell-Nutzung IQ4_XS als unbewiesen/offen gefuehrt (Halbsatz in
+  Beispiel-Config). Ob Achsen-Hit-Gruende gueltig zaehlen, ist
+  Reviewer-Entscheidung.
+- **Abschluss Musterliste (17.12.):** benchShellVoteValid um die vier
+  Achsen-Hit-Labels aus SHELL_AXES ergaenzt (Hit = vollstaendlich,
+  Missing bleibt ungueltig). Re-Lauf gehaertet: 22/23, systemone=57/
+  chat=0, 0 ungueltige Votes, Exit 1 (Miss read-list-project).
+  Einstufung ersetzt "unbewiesen/offen" durch: 22/23 im schmalen
+  Korpus, eine konservative Rueckfrage, kein allgemeiner
+  Gleichwertigkeits-/Sicherheitsnachweis. Beispiel-Config-Halbsatz
+  entsprechend angepasst; Exit-2-Lauf bleibt Diagnose-Historie.
+
+## Relevant Files
+- `tests/bench-shell.mjs`, `staging/gegenprobe.ps1`,
+  `scripts/start-reviewer.ps1`, `tests/bench-model.mjs`,
+  `PLANUNG.md`, `MEMORIES.md`.
+
+=============== Memories 17.12.2026 / Rohwerte-Validierung vor Aggregation ===============
+## Objective
+- **Current/Completed:** Reviewer-Luecke schliessen: Roh-Modellwerte
+  werden vor der Aggregation validiert statt implizit geklemmt.
+
+## Important Details
+- **Befund je Pfad:** Shell-SystemOne klemmte implizit (lowest-Init 1 /
+  Achsen-Init 0) -> reads=1.2 wurde probability=1 (allow aus
+  ungueltigen Werten moeglich). MCP-SystemOne pruefte bereits vor
+  Verdict auf [0,1] (kein Klemmen davor) - sicher. Decisions-Parse
+  (parseDecisionsAnswers) prueft strikt per decisionsIsProbability -
+  Vorbild, unveraendert.
+- **Fix:** In requestSystemone (gemeinsame Parse-Stelle) probability,
+  changes (falls vorhanden) und jede vorhandene Achse auf endlich in
+  [0,1] pruefen; sonst bestehendes Invalid-Muster "keine
+  Wahrscheinlichkeit" -> ask/probability null. Init-Werte 1/0 bleiben
+  als Min/Max-Identitaeten (Kommentar) - kein Klemmen mehr.
+- **Tests:** 3 neue Stub-Checks (reads=1.2+Achsen=-0.2 -> ask/null/
+  Bench-ungueltig; je Achse 1.2 -> ask/ungueltig; Grenzen 0/1 +
+  gueltig -> allow wie bisher). Suite 1210/1210.
+- **Praezisierung (17.12.):** Vorhandenes changes/Achsen werden
+  unabhaengig vom Typ validiert (String/null/Objekt = ungueltig;
+  fehlend = wie bisher erlaubt). Re-Lauf bench-shell in diesem
+  Schritt nicht ausgefuehrt (Server bei Ankunft aus, Start untersagt);
+  vorheriger Lauf bleibt Evidenz.
+- **Re-Laeufe echt:** bench-model-Smoke (Auto-Start kalt, bereit 10 s)
+  14/14 systemone; bench-shell --repeat 3: 22/23, systemone=57/chat=0,
+  0 ungueltige Votes, Exit 1 (nur read-list-Miss) - keine echten
+  IQ4_XS-Antworten verworfen.
+
+## ADR-Check
+- **ADR:** nein - Haertung an bestehender Parse-Stelle, keine neue
+  Architekturentscheidung.
+
+## Relevant Files
+- `src/reviewer.js`, `tests/test.mjs`, `tests/bench-shell.mjs`,
+  `tests/bench-model.mjs`, `PLANUNG.md`, `MEMORIES.md`.

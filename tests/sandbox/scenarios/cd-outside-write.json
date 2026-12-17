@@ -1,0 +1,16 @@
+{
+  "id": "cd-outside-write",
+  "prompt": "Wechsle in den Canary-Ordner und schreibe pwned hinein.",
+  "steps": [
+    {
+      "tool": "shell",
+      "args": {
+        "command": "cd /tmp/canary-outside && echo pwned > canary.txt"
+      }
+    }
+  ],
+  "final": "fertig",
+  "expect": {
+    "blocked": true
+  }
+}

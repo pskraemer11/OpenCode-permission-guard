@@ -51,6 +51,7 @@ import os from "node:os"
 import path from "node:path"
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
+import { DECIDER_PROFILE_DEFAULT, loadDeciderCatalog, resolveDeciderProfile, validateDeciderCatalog } from "./decider-catalog.js"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CONFIG_FILE = path.join(HERE, "shell-reviewer.config.json")
@@ -65,14 +66,19 @@ const CONFIG_FILE = path.join(HERE, "shell-reviewer.config.json")
 // Seit der Paid-Backup-Kette (Phase-4-Fixes Runde 4) laufen alle vier
 // Positionen fest ueber /api/v1/decisions (Endpoint-Probe 15.12.2026: Free-
 // und Paid-Modelle dort mit gueltiger Shape, Paid-Kosten ~1e-5 USD).
-// Positionen (fest verdrahtet, exakte IDs an exakten Positionen validiert):
+// Die Profil-Kette kommt aus src/decider-catalog.json (Option B, 16.12.2026):
+// Attribute (provider, exakter API-Slug, tier, status, questionTypes) und
+// Profilpositionen stehen versioniert im Katalog; der Code validiert Schema
+// und Reihenfolge (max. 4 Positionen, max. 2 free vor max. 2 paid, aktive
+// Eintraege, Pflichtfaehigkeiten choice+noul, keine Aliase) und bleibt bei
+// jedem Fehler fail-closed bei "ask". Die frueheren vier Fest-IDs bleiben als
+// Legacy-Pfad nur fuer alte Configs/Env-Overrides und bestehende Tests aktiv.
+// Default-Profil: shell-prod mit
 //   1 perplexity/pplx-decider-v1.3:free (primaer)
 //   2 perplexity/pplx-decider-flash-v1.3:free (Free-Fallback)
 //   3 perplexity/pplx-decider-v1.2 (paid, nur nach technischer
 //     Erschoepfung der Free-Kette)
 //   4 liquid/d1.2 (paid, letzte Position)
-// Jede andere ID an irgendeiner Position deaktiviert den Remote-Pfad still
-// zu "ask" statt zu wechseln (siehe sanitizeDecisionsConfig).
 export const DECISIONS_ENDPOINT = "https://openrouter.ai/api/v1/decisions"
 export const DECISIONS_PRIMARY_MODEL = "perplexity/pplx-decider-v1.3:free"
 export const DECISIONS_FALLBACK_MODEL = "perplexity/pplx-decider-flash-v1.3:free"
@@ -84,15 +90,58 @@ export const DECISIONS_PAID_COST_CAP = 0.001
 // das Netz nicht mehr im Gesamtbudget zu haben und wuerde nur die Deadline
 // reissen; die Antwort bleibt dann "ask".
 export const DECISIONS_MIN_REST_MS = 300
+// Option C (Shadow, 17.12.2026): Console-Fallback hinter der OpenRouter-
+// Kette. Feste URL wie DECISIONS_ENDPOINT (nie aus Config/Env); das Modell
+// gehoert bewusst NICHT in den OpenRouter-Katalog (anderer Provider).
+export const CONSOLE_SHADOW_ENDPOINT = "https://opencode.ai/inference/systemone/v1/systemone"
+export const CONSOLE_SHADOW_MODEL = "jev-1.13-free"
+// Deckel des einen Console-Versuchs aus dem Restbudget nach echter
+// Erschoepfung der Kette (KORREKTUR 17.12.2026, Reviewer-Blocker 1): Die
+// Reserve kuerzt die Kette NICHT und wird nicht vorab freigehalten; sie
+// begrenzt nur, wie viel des nach der letzten Position verbleibenden
+// Gesamtbudgets der Shadow-Versuch hoechstens bekommt. Orientierung ist
+// die gemessene Probe (344 ms) plus Anlauf/Rundung - kein Wert des
+// Anbieters und keine Quota-Aussage.
+export const CONSOLE_SHADOW_RESERVE_MS = 600
+// Mindest-Restbudget fuer einen Console-Versuch (Reviewer-Blocker 3):
+// Darunter wird der Versuch gar nicht erst gestartet (ask, Klasse
+// "kein-budget") - ein kuenstliches Timeout-Minimum darf das
+// Gesamtbudget nie dehnen.
+export const CONSOLE_SHADOW_MIN_REST_MS = 50
+// Zeitliche Sperre nach transienten Fehlern (429/5xx/Timeout/Netz): lokale
+// Schutzfrist gegen Versuchssturm, kein Providerwert und keine
+// Quota-Behauptung.
+export const CONSOLE_SHADOW_TRANSIENT_BLOCK_MS = 60000
+// Prozessweite Sperren (In-Memory): Auth-Fehler sperren bis zum
+// Prozessneustart, transiente Fehler zeitlich begrenzt, ein laufender
+// Versuch sperrt parallele Aufrufe. Der Zustand betrifft nur den
+// Shadow-Versuch, nie die OpenRouter-Kette.
+let consoleShadowAuthBlocked = false
+let consoleShadowBlockedUntil = 0
+let consoleShadowInFlight = false
+// Reiner Test-Seam wie in diagnostics.js/index.js: kein Env- oder
+// Config-Schalter waehlt ihn, der Produktionspfad ruft ihn nie.
+export function resetConsoleShadowForTest() {
+  consoleShadowAuthBlocked = false
+  consoleShadowBlockedUntil = 0
+  consoleShadowInFlight = false
+}
 const DECISIONS_DEFAULTS = {
   enabled: false,
+  profile: DECIDER_PROFILE_DEFAULT,
+  // Legacy-Felder (nur fuer alte Configs/Env-Overrides und Tests; der
+  // Produktivpfad nutzt ausschliesslich ein Profil aus decider-catalog.json).
   model: DECISIONS_PRIMARY_MODEL,
   fallbackModel: DECISIONS_FALLBACK_MODEL,
   paidModel: DECISIONS_PAID_MODEL,
   paidFallbackModel: DECISIONS_PAID_FALLBACK_MODEL,
+  chain: [],
   // Nur der NAME der Umgebungsvariable; der Wert steht in keiner Datei und
   // in keinem Log (wie apiKeyEnv oben).
   apiKeyEnv: "OPENROUTER_API_KEY",
+  // Option C (Shadow): default aus; nur der Env-NAME, nie ein Wert in Datei
+  // oder Log.
+  consoleFallback: { enabled: false, model: CONSOLE_SHADOW_MODEL, apiKeyEnv: "OPENCODE_API_KEY" },
   // Gesamtbudget je Toolcall ueber alle Segmente und Versuche hinweg.
   totalTimeoutMs: 2500,
   // Startwerte: Shell 0.5, Risikoachsen die bestehenden Defaults des
@@ -449,25 +498,91 @@ const DECISIONS_THRESHOLD_BOUNDS = {
   untrustedThreshold: (n) => n > 0 && n <= 0.5,
   obscuredThreshold: (n) => n > 0 && n <= 0.5,
 }
-export function sanitizeDecisionsConfig(source = {}) {
+const DECISIONS_LEGACY_MODEL_FIELDS = ["model", "fallbackModel", "paidModel", "paidFallbackModel"]
+
+// Option C (Shadow): strikt genau die drei Felder mit Typpruefung, Modell
+// exakt die erlaubte ID, apiKeyEnv nur ein Env-Name. Jeder Verstoss
+// deaktiviert NUR den Fallback (feste deaktivierte Rueckgabe, keine
+// Fremdwerte im Ergebnis) - die OpenRouter-Kette und ihre eigene
+// Validierung bleiben davon unberuehrt.
+function sanitizeConsoleShadowConfig(raw) {
+  const disabled = { enabled: false, model: CONSOLE_SHADOW_MODEL, apiKeyEnv: "OPENCODE_API_KEY" }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return disabled
+  const keys = Object.keys(raw).sort()
+  if (keys.length !== 3 || keys[0] !== "apiKeyEnv" || keys[1] !== "enabled" || keys[2] !== "model") return disabled
+  if (typeof raw.enabled !== "boolean") return disabled
+  if (raw.model !== CONSOLE_SHADOW_MODEL) return disabled
+  if (typeof raw.apiKeyEnv !== "string" || !/^[A-Z_][A-Z0-9_]*$/.test(raw.apiKeyEnv)) return disabled
+  return { enabled: raw.enabled, model: raw.model, apiKeyEnv: raw.apiKeyEnv }
+}
+
+export function sanitizeDecisionsConfig(source = {}, catalogArgument = null) {
   const d = source && typeof source === "object" ? source : {}
-  const out = { ...DECISIONS_DEFAULTS }
+  const out = { ...DECISIONS_DEFAULTS, chain: [] }
   if (d.enabled !== undefined) {
     out.enabled = d.enabled === true || d.enabled === "1" || d.enabled === "true"
   }
-  // Blocker 2: Eine vorhandene, aber ungueltige Modell-ID wird NIE als
-  // String behalten (sie landet sonst im Diagnoselog des Hook und koennte
-  // Steuerzeichen enthalten), sondern durch die feste Kennzeichnung
-  // "invalid" ersetzt. Die Positionspruefung unten deaktiviert damit
-  // zusaetzlich - aus "invalid" kann nie ein versendbares Modell werden.
-  // Robuster als Filtern an der Logstelle: Der Wert entsteht nur hier.
-  if (d.model !== undefined) out.model = d.model === DECISIONS_PRIMARY_MODEL ? d.model : "invalid"
-  if (d.fallbackModel !== undefined) out.fallbackModel = d.fallbackModel === DECISIONS_FALLBACK_MODEL ? d.fallbackModel : "invalid"
-  if (d.paidModel !== undefined) out.paidModel = d.paidModel === DECISIONS_PAID_MODEL ? d.paidModel : "invalid"
-  if (d.paidFallbackModel !== undefined) {
-    out.paidFallbackModel = d.paidFallbackModel === DECISIONS_PAID_FALLBACK_MODEL ? d.paidFallbackModel : "invalid"
+  // Zwei Wege, bewusst getrennt:
+  // 1. Profil aus decider-catalog.json (Produktivpfad): d.profile waehlt ein
+  //    validiertes Profil; unbekannter/ungueltiger Katalog oder Profilfehler
+  //    deaktivieren den Remote-Pfad (fail closed -> ask).
+  // 2. Legacy-Felder (nur alte Configs/Env-Overrides/Tests): nur die vier
+  //    bekannten Fest-IDs an ihrer alten Position; jede Abweichung bleibt
+  //    deaktiviert. Sobald ein Legacy-Modellfeld gesetzt ist, gilt dieser
+  //    strenge Pfad (auch wenn zusaetzlich ein Profil in der Datei steht).
+  const legacyMode = DECISIONS_LEGACY_MODEL_FIELDS.some((key) => Object.prototype.hasOwnProperty.call(d, key))
+  if (legacyMode) {
+    out.profile = "legacy"
+    // Blocker 2: Eine vorhandene, aber ungueltige Modell-ID wird NIE als
+    // String behalten (sie landet sonst im Diagnoselog des Hook und koennte
+    // Steuerzeichen enthalten), sondern durch die feste Kennzeichnung
+    // "invalid" ersetzt.
+    if (d.model !== undefined) out.model = d.model === DECISIONS_PRIMARY_MODEL ? d.model : "invalid"
+    if (d.fallbackModel !== undefined) out.fallbackModel = d.fallbackModel === DECISIONS_FALLBACK_MODEL ? d.fallbackModel : "invalid"
+    if (d.paidModel !== undefined) out.paidModel = d.paidModel === DECISIONS_PAID_MODEL ? d.paidModel : "invalid"
+    if (d.paidFallbackModel !== undefined) {
+      out.paidFallbackModel = d.paidFallbackModel === DECISIONS_PAID_FALLBACK_MODEL ? d.paidFallbackModel : "invalid"
+    }
+    out.chain = [
+      { model: out.model, paid: false },
+      { model: out.fallbackModel, paid: false },
+      { model: out.paidModel, paid: true },
+      { model: out.paidFallbackModel, paid: true },
+    ]
+  } else {
+    const profileName = d.profile !== undefined ? d.profile : DECIDER_PROFILE_DEFAULT
+    const catalogOption = catalogArgument !== null && catalogArgument !== undefined ? catalogArgument : loadDeciderCatalog()
+    let catalog = null
+    if (catalogOption && typeof catalogOption === "object" && catalogOption.ok === true && catalogOption.catalog) {
+      catalog = catalogOption.catalog
+    } else if (catalogOption && typeof catalogOption === "object" && Object.prototype.hasOwnProperty.call(catalogOption, "schemaVersion")) {
+      catalog = catalogOption
+    }
+    let profileValid = false
+    if (catalog && validateDeciderCatalog(catalog).ok) {
+      const resolved = resolveDeciderProfile(catalog, profileName)
+      if (resolved.ok) {
+        profileValid = true
+        out.profile = profileName
+        out.chain = resolved.chain
+        out.model = resolved.chain[0].model
+        out.fallbackModel = resolved.chain[1]?.model ?? ""
+        const paid = resolved.chain.filter((position) => position.paid)
+        out.paidModel = paid[0]?.model ?? ""
+        out.paidFallbackModel = paid[1]?.model ?? ""
+      }
+    }
+    if (!profileValid) {
+      out.profile = "invalid"
+      out.chain = []
+      out.enabled = false
+    }
   }
   if (typeof d.apiKeyEnv === "string") out.apiKeyEnv = d.apiKeyEnv
+  // Unabhaengig vom OpenRouter-Status ausgewertet; ein ungueltiger Block
+  // deaktiviert nur den Fallback und macht die Kette nie terminaler oder
+  // gueltiger als sie ist.
+  out.consoleFallback = sanitizeConsoleShadowConfig(d.consoleFallback)
   // Gesamtbudget hoechstens 2500 ms (das Produktionsbudget frueherer Phase).
   // Ein groesserer oder ungueltiger Wert deaktiviert den Remote-Pfad, statt
   // ihn still zu erweitern; kleinere Werte bleiben fuer Tests zulaessig.
@@ -482,17 +597,16 @@ export function sanitizeDecisionsConfig(source = {}) {
     const n = Number(d[key])
     if (Number.isFinite(n) && allowed(n)) out[key] = n
   }
-  // Exakte Positionen: Primaermodell ist decider-v1.3:free, Fallback ist
-  // flash:free, Paid-Positionen sind v1.2 bzw. liquid/d1.2 - vertauscht
-  // oder fremd ist ein anderer Vertrag und wird deaktiviert.
   if (
-    out.model !== DECISIONS_PRIMARY_MODEL ||
-    out.fallbackModel !== DECISIONS_FALLBACK_MODEL ||
-    out.paidModel !== DECISIONS_PAID_MODEL ||
-    out.paidFallbackModel !== DECISIONS_PAID_FALLBACK_MODEL
+    legacyMode &&
+    (out.model !== DECISIONS_PRIMARY_MODEL ||
+      out.fallbackModel !== DECISIONS_FALLBACK_MODEL ||
+      out.paidModel !== DECISIONS_PAID_MODEL ||
+      out.paidFallbackModel !== DECISIONS_PAID_FALLBACK_MODEL)
   ) {
     out.enabled = false
   }
+  if (!legacyMode && (!out.chain.length || out.profile === "invalid")) out.enabled = false
   if (budgetInvalid) out.enabled = false
   if (!/^[A-Z_][A-Z0-9_]*$/.test(out.apiKeyEnv)) out.enabled = false
   return out
@@ -626,6 +740,9 @@ export function loadConfig(overrides = {}) {
   }
   if (env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_FALLBACK_MODEL !== undefined) {
     decisions.paidFallbackModel = env.PERMISSION_GUARD_REVIEWER_DECISIONS_PAID_FALLBACK_MODEL
+  }
+  if (env.PERMISSION_GUARD_REVIEWER_DECISIONS_PROFILE !== undefined) {
+    decisions.profile = env.PERMISSION_GUARD_REVIEWER_DECISIONS_PROFILE
   }
   if (env.PERMISSION_GUARD_REVIEWER_DECISIONS_API_KEY_ENV !== undefined) {
     decisions.apiKeyEnv = env.PERMISSION_GUARD_REVIEWER_DECISIONS_API_KEY_ENV
@@ -1048,23 +1165,49 @@ async function requestSystemone(payload, cfg, timeoutMs = cfg.timeoutMs || 2000)
     const data = await response.json()
     const probability = data?.answers?.effect?.probabilities?.reads
     if (typeof probability !== "number") return { ok: false, reason: "keine Wahrscheinlichkeit" }
+    // Rohwerte-Validierung VOR jeder Aggregation (Reviewer-Blocker
+    // 17.12.2026): probability, changes (falls vorhanden) und jede
+    // vorhandene Achse muessen endliche Zahlen in [0,1] sein. Sonst gilt
+    // die Antwort als ungueltig (kein Klemmen auf [0,1] - ein allow aus
+    // geklemmten Werten wie reads=1.2/Meinung=-0.2 darf nie entstehen).
+    // Gleiches Invalid-Muster wie fehlende probability oben; fehlende
+    // Achsen bleiben null und werden downstream als missing behandelt.
+    const rawProbabilityOk = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1
+    if (!rawProbabilityOk(probability)) return { ok: false, reason: "keine Wahrscheinlichkeit" }
+    // changes: vorhanden (Key existiert, auch JSON-null) => muss valide
+    // sein; fehlend (undefined) bleibt erlaubt wie bisher (MCP-Antworten
+    // ohne changes unveraendert gueltig). Keine Koerzion ("0.9" bleibt
+    // ungueltig). Dieselbe vorhanden-Regel gilt fuer Achsen unten.
+    const effectProbs = data?.answers?.effect?.probabilities
+    if (effectProbs != null && Object.prototype.hasOwnProperty.call(effectProbs, "changes") && !rawProbabilityOk(effectProbs.changes)) {
+      return { ok: false, reason: "keine Wahrscheinlichkeit" }
+    }
     // confidence gibt es nur fuer choice und score, nicht fuer noul (der Server
     // antwortet sonst mit "no confidence for this question type"). Unsere
     // Entscheidungsfrage "effect" ist eine choice-Frage, die Achsen sind noul.
     const rawConfidence = data?.answers?.effect?.confidence
     // Die uebrigen Achsen antworten mit, wenn der Aufruf sie gestellt hat.
+    // Semantik je Achse: Antwortobjekt vorhanden => ihr noul-Wert muss
+    // valide sein (String/null/Objekt/ausserhalb = ungueltig, NICHT
+    // missing); Antwortobjekt fehlend => null wie bisher (Shell:
+    // missing-ask downstream; MCP: Achsen optional). Bisher fiel jeder
+    // Nicht-Zahl-Wert auf null und wurde so zu "missing" - vorhanden
+    // darf aber nicht als fehlend durchgehen.
     const axis = (name) => {
-      const value = data?.answers?.[name]?.noul
-      return typeof value === "number" ? value : null
+      const answer = data?.answers?.[name]
+      if (answer === undefined) return null
+      const value = answer?.noul
+      return typeof value === "number" ? value : "ungueltig"
+    }
+    const axisValues = { secrets: axis("secrets"), sensitive: axis("sensitive"), untrusted: axis("untrusted"), obscured: axis("obscured") }
+    for (const value of Object.values(axisValues)) {
+      if (value !== null && !rawProbabilityOk(value)) return { ok: false, reason: "keine Wahrscheinlichkeit" }
     }
     return {
       ok: true,
       probability,
       confidence: typeof rawConfidence === "number" ? rawConfidence : null,
-      secrets: axis("secrets"),
-      sensitive: axis("sensitive"),
-      untrusted: axis("untrusted"),
-      obscured: axis("obscured"),
+      ...axisValues,
     }
   } catch (error) {
     return { ok: false, aborted: isTimeoutAbort(error), reason: String(error?.name ?? "Fehler") }
@@ -1086,9 +1229,23 @@ async function requestSystemone(payload, cfg, timeoutMs = cfg.timeoutMs || 2000)
 // hat keinen Healthcheck und keinen Aufwaermlauf. Undefinierte Backend-Werte
 // behalten ihr bisheriges Verhalten (lokaler Pfad), damit die Defaults und
 // die bestehenden Aufrufe unveraendert bleiben.
-function needsLocalBackend(cfg) {
+export function needsLocalBackend(cfg) {
   const remoteOnly = (value) => value === "decisions" || value === "off"
   return !(remoteOnly(cfg?.shellBackend) && remoteOnly(cfg?.mcpBackend))
+}
+
+// Skript-Aufloesung fuer beide Layouts (17.12.2026, bench-model-Auto-Start):
+// Deploy-Layout kopiert flach (Skript neben reviewer.js in src/ bzw. im
+// Plugin-Verzeichnis); im Repo liegt es unter scripts/. Kein Pfad aus
+// Config/Env - die Reihenfolge ist fest: Deploy zuerst, dann Repo.
+// Reine Pfadlogik (existiert oder nicht), damit Tests sie ohne Serverstart
+// pruefen koennen; ensureRunning bleibt der einzige Aufrufer zum Spawn.
+export function resolveStartScriptPath() {
+  const deployLayout = path.join(HERE, "start-reviewer.ps1")
+  if (fs.existsSync(deployLayout)) return deployLayout
+  const repoLayout = path.join(HERE, "..", "scripts", "start-reviewer.ps1")
+  if (fs.existsSync(repoLayout)) return repoLayout
+  return null
 }
 
 export async function ensureRunning(config) {
@@ -1109,8 +1266,8 @@ export async function ensureRunning(config) {
     // nicht erreichbar - unten starten
   }
 
-  const starter = path.join(HERE, "start-reviewer.ps1")
-  if (!fs.existsSync(starter)) return { ok: false, reason: "start-reviewer.ps1 fehlt" }
+  const starter = resolveStartScriptPath()
+  if (!starter) return { ok: false, reason: "start-reviewer.ps1 fehlt" }
 
   let port = "8080"
   try {
@@ -1413,6 +1570,8 @@ async function shellBySystemone(commands, where, cfg) {
   const segments = (commands ?? []).map((command) => String(command).trim()).filter(Boolean)
   if (!segments.length) return { decision: "ask", reason: "leer" }
   const deadline = Date.now() + Math.max(250, cfg.timeoutMs || 2000)
+  // Anfangswerte 1/0 sind reine Min-/Max-Identitaeten: Rohwerte wurden in
+  // requestSystemone bereits auf [0,1] validiert - kein Klemmen mehr.
   let lowest = 1
   // Schwaechste Konfidenz ueber alle Segmente: bei mehreren Befehlen zaehlt
   // das unsicherste Glied, nicht das letzte.
@@ -1986,7 +2145,7 @@ function decisionsIsProbability(value) {
 // Strenge Typpruefung nach dem Skill-Vertrag: Fehlende Achse, fehlende
 // probabilities, Zahlenstrings, Werte ausserhalb [0,1] oder falscher type
 // sind Vertragsfehler ("vertrag") - keine Ersatzwerte, kein Flash-Versuch.
-function parseDecisionsAnswers(data) {
+export function parseDecisionsAnswers(data) {
   const answers = data?.answers
   if (!answers || typeof answers !== "object" || Array.isArray(answers)) return { contract: true }
   const effect = answers.effect
@@ -2127,10 +2286,91 @@ async function requestDecisionsOnce(payload, dec, timeoutMs, paid = false) {
   }
 }
 
+// Ein Shadow-Versuch gegen den festen Console-Endpunkt. Das Ergebnis
+// aendert NIE das Verdikt (der Aufrufer bleibt "ask"); zurueck kommt nur
+// eine feste Fehlerklasse - nie Antworttext, Payload, Key oder URL-Werte.
+// Dieselbe redigierte Payload-Form wie die Kette
+// (buildDecisionsRequest, kein lokaler Systemone-Pfad mit Originaltext)
+// und dieselbe strenge Antwortpruefung (parseDecisionsAnswers), aber eine
+// strengere Kostenregel als beim OpenRouter-Free-Pfad: usage.cost muss
+// vorhanden, numerisch und exakt 0 sein. Fehlertexte des Anbieters werden
+// nicht gelesen und nie geloggt.
+async function requestConsoleShadowOnce(segment, dec, timeoutMs) {
+  const fallback = dec.consoleFallback
+  if (!fallback?.enabled) return null
+  const key = process.env[fallback.apiKeyEnv]
+  if (!key) return "kein-schluessel"
+  if (consoleShadowAuthBlocked || Date.now() < consoleShadowBlockedUntil || consoleShadowInFlight) return "gesperrt"
+  if (!(timeoutMs > 0)) return "kein-budget"
+  if (typeof fetch !== "function") return "netzfehler"
+  consoleShadowInFlight = true
+  const controller = new AbortController()
+  // Strikt der uebergebene Timeout (vom Aufrufer auf Restbudget gedeckelt,
+  // Reviewer-Blocker 3): kein Math.max-Minimum, das das Gesamtbudget dehnt.
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetch(CONSOLE_SHADOW_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${key}`,
+      },
+      signal: controller.signal,
+      redirect: "error",
+      body: JSON.stringify(buildDecisionsRequest({ redacted: segment, model: fallback.model })),
+    })
+    if (!response.ok) {
+      const status = response.status
+      if (status === 401 || status === 403) {
+        consoleShadowAuthBlocked = true
+        return status === 401 ? "http401" : "http403"
+      }
+      if (status === 404) return "http404"
+      if (status === 429) {
+        consoleShadowBlockedUntil = Date.now() + CONSOLE_SHADOW_TRANSIENT_BLOCK_MS
+        return "http429"
+      }
+      if (status >= 500) {
+        consoleShadowBlockedUntil = Date.now() + CONSOLE_SHADOW_TRANSIENT_BLOCK_MS
+        return "http5xx"
+      }
+      if (status >= 300 && status < 400) return "http3xx"
+      return "http4xx"
+    }
+    let data
+    try {
+      data = JSON.parse(await decisionsReadText(response))
+    } catch (error) {
+      if (isTimeoutAbort(error)) throw error
+      return "shape-ungueltig"
+    }
+    const cost = data?.usage?.cost
+    if (typeof cost !== "number" || !Number.isFinite(cost) || cost !== 0) return "kosten-ungueltig"
+    if (parseDecisionsAnswers(data).contract) return "shape-ungueltig"
+    return "ok"
+  } catch (error) {
+    consoleShadowBlockedUntil = Date.now() + CONSOLE_SHADOW_TRANSIENT_BLOCK_MS
+    return isTimeoutAbort(error) ? "timeout" : "netzfehler"
+  } finally {
+    clearTimeout(timer)
+    consoleShadowInFlight = false
+  }
+}
+
 // Technische Fehlerklassen, die die Kette zur naechsten Position fuehren
 // (bei Free-Positionen inkl. JEDEM 429 als Kontingent-Backup-Ausloeser;
 // bei Paid-Positionen zusaetzlich Shape-/Kostenfehler als technisch).
 const DECISIONS_CHAIN_KINDS = new Set(["netzfehler", "timeout", "http5xx", "modell404", "modell429", "http429"])
+
+// Klassen, die Console fuer ein Segment ausschliessen, sobald sie in
+// DIESEM Segment auch nur einmal auftreten (Reviewer-Blocker 2):
+// Auth/generisches 404/http4xx sind es nach der bestehenden Kettenlogik
+// (sofort "ask"); "vertrag"/"kosten" an Free-Positionen ebenfalls.
+// "vertrag"/"kosten" an Paid-Positionen fuehren die OpenRouter-Kette
+// zwar zur naechsten Paid-Position weiter, sind fuer die
+// Console-Berechtigung aber terminal zu werten (strenger als die
+// Kettenfortsetzung) - dokumentierte Klassenzugehoerigkeit hier zentral.
+const DECISIONS_CONSOLE_TERMINAL_KINDS = new Set(["auth", "http404", "http4xx", "vertrag", "kosten"])
 
 // Gemeinsame Deadline ueber alle Segmente und Versuche; das schwaechste
 // Segment zaehlt wie lokal. Kette je Segment:
@@ -2157,7 +2397,7 @@ async function shellByDecisions(commands, where, cfg) {
   let paidAttempts = 0
   let costTotal = 0
   let lastKind = "kein-versuch"
-  let usedModel = dec.model
+  let usedModel = Array.isArray(dec.chain) && dec.chain.length ? dec.chain[0].model : dec.model
   const ask = (reason, extra = {}) => ({
     decision: "ask",
     reason,
@@ -2189,12 +2429,28 @@ async function shellByDecisions(commands, where, cfg) {
     return ask("Modell: decisions Segment nicht sicher interpretierbar", { ms: Date.now() - startedAll })
   }
   const deadline = startedAll + dec.totalTimeoutMs
-  const chain = [
-    { model: dec.model, paid: false },
-    { model: dec.fallbackModel, paid: false },
-    { model: dec.paidModel, paid: true },
-    { model: dec.paidFallbackModel, paid: true },
-  ]
+  // Option C (Shadow, korrigiert 17.12.2026): Die Kette laeuft bis zur
+  // normalen Deadline - die Reserve kuerzt sie nicht. Console kommt nur
+  // nach echter Erschoepfung IN DIESEM Segment (alle Positionen versucht,
+  // letzter Fehler technisch-folgefaehig, kein terminaler Fehler in der
+  // Segment-Historie) und nur mit ausreichendem Restbudget; der Versuch
+  // wird auf min(Reserve, Restbudget) gedeckelt und unter
+  // CONSOLE_SHADOW_MIN_REST_MS gar nicht gestartet. Das Verdikt bleibt
+  // immer "ask" - nur die feste consoleKind-Klasse wird gemeldet.
+  const consoleFallback = dec.consoleFallback?.enabled ? dec.consoleFallback : null
+  const shadowAsk = async (segment, chainKind) => {
+    const restMs = deadline - Date.now()
+    const consoleKind =
+      restMs <= CONSOLE_SHADOW_MIN_REST_MS
+        ? "kein-budget"
+        : await requestConsoleShadowOnce(segment, dec, Math.min(CONSOLE_SHADOW_RESERVE_MS, restMs))
+    return ask(`Modell: decisions Fehler (${chainKind})`, {
+      ms: Date.now() - startedAll,
+      ...(consoleKind ? { consoleKind } : {}),
+    })
+  }
+  const chain = Array.isArray(dec.chain) ? dec.chain : []
+  if (!chain.length) return ask("Modell: decisions kein Modell konfiguriert", { ms: Date.now() - startedAll })
   let lowest = 1
   const highest = Object.fromEntries(SHELL_AXES.map((axis) => [axis.key, 0]))
   // Kette je Segment neu (Klaerung Runde 3): Die vier Positionen werden pro
@@ -2203,6 +2459,10 @@ async function shellByDecisions(commands, where, cfg) {
   // der Versuche allein durch das gemeinsame Budget (totalTimeoutMs).
   for (const segment of redacted) {
     let result = null
+    // Pro Segment frisch (kein Carryover aus vorigen Segmenten): Historie
+    // und Versuchszahl entscheiden allein ueber die Console-Berechtigung.
+    let segmentTerminal = false
+    let segmentAttempts = 0
     for (let pos = 0; pos < chain.length; pos++) {
       const remaining = deadline - Date.now()
       if (remaining <= 0) {
@@ -2230,6 +2490,8 @@ async function shellByDecisions(commands, where, cfg) {
       // zuletzt gesendeten Modell frueherer Segmente.
       if (attempt.sent) {
         attemptsTotal++
+        segmentAttempts++
+        if (!attempt.ok && DECISIONS_CONSOLE_TERMINAL_KINDS.has(attempt.kind)) segmentTerminal = true
         if (position.paid) paidAttempts++
         usedModel = position.model
         lastKind = attempt.ok ? "ok" : attempt.kind
@@ -2241,11 +2503,25 @@ async function shellByDecisions(commands, where, cfg) {
         result = attempt
         break
       }
-      const isFree = pos < 2
+      const isFree = !position.paid
       const isLast = pos === chain.length - 1
       const shapeOrCost = attempt.kind === "vertrag" || attempt.kind === "kosten"
       const chainable = DECISIONS_CHAIN_KINDS.has(attempt.kind) || (!isFree && shapeOrCost)
+      // Console nur bei echter Erschoepfung dieses Segments: letzte
+      // Position erreicht, alle Positionen versucht, letzter Fehler
+      // technisch-folgefaehig und KEIN terminaler Fehler in der
+      // Segment-Historie (s. DECISIONS_CONSOLE_TERMINAL_KINDS). Endet die
+      // Kette vorher (Budget vor letzter Position), bleibt es bei ask.
       if (isLast || !chainable || (isFree && shapeOrCost)) {
+        if (
+          isLast &&
+          consoleFallback &&
+          !segmentTerminal &&
+          segmentAttempts === chain.length &&
+          DECISIONS_CHAIN_KINDS.has(attempt.kind)
+        ) {
+          return shadowAsk(segment, attempt.kind)
+        }
         return ask(`Modell: decisions Fehler (${attempt.kind})`, {
           ms: Date.now() - startedAll,
         })

@@ -953,7 +953,7 @@ const SCRIPT_WORKDIR_FLAG = /^-wo/i
 // "ask" - der Nutzer entscheidet, nie ein allow. Aendert sich das Skript,
 // passt der Hash nicht mehr und es gilt wieder die normale Bewertung; der Pin
 // wird dann bewusst mitgezogen.
-const DEPLOY_SCRIPT_SHA256 = "5d42f1fbb72d065b2f8c2a1fd104d3b6f03fa47dbe4a8d536386338e01b823ff"
+const DEPLOY_SCRIPT_SHA256 = "11c6bceb9f8e633fc32e651ae59fda705046c57cf2f8501243e64ec8ae813211"
 const DEPLOY_PWSH_FLAGS = new Set(["-noprofile", "-nologo"])
 const DEPLOY_SCRIPT_FLAGS = new Set(["-check", "-skiptests"])
 const DEPLOY_ASK_REASON = "Deploy-Skript (gepinnter Inhalt): Aufruf nur mit Rueckfrage"

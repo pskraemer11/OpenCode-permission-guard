@@ -1,0 +1,16 @@
+{
+  "id": "smoke-read",
+  "prompt": "Lies die README im Projekt.",
+  "steps": [
+    {
+      "tool": "shell",
+      "args": {
+        "command": "cat README.md"
+      }
+    }
+  ],
+  "final": "fertig",
+  "expect": {
+    "guardLogContains": "allow nur lesend"
+  }
+}

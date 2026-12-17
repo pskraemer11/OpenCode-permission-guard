@@ -65,6 +65,8 @@ $files = @(
     "src/guard.js",
     "src/index.js",
     "src/reviewer.js",
+    "src/decider-catalog.js",
+    "src/decider-catalog.json",
     "src/audit.js",
     "src/diagnostics.js",
     "src/shadow.js",

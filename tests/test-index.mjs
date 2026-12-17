@@ -27,6 +27,13 @@ process.env.PERMISSION_GUARD_GIT_SHADOW_LOG = path.join(scratch, "git-shadow.jso
 // Grenz-Markierung fuer diesen Testlauf aktiv: Der Schalter wird beim Laden
 // von index.js gelesen, deshalb vor dem Import setzen.
 process.env.PERMISSION_GUARD_RESULT_SHIELD = "annotate"
+// P1-05: Die Deny-Limit-Tests pruefen die Defaults 3/10/50. Ambient gesetzte
+// Umgebungsvariablen aus der Entwickler-Shell duerfen sie nicht kippen
+// (z. B. PERMISSION_GUARD_DENY_CONSECUTIVE=10). Die Laufzeitgrenzen selbst
+// bleiben unveraendert; nur der Testprozess pinnt seine Ausgangslage.
+process.env.PERMISSION_GUARD_DENY_CONSECUTIVE = "3"
+process.env.PERMISSION_GUARD_DENY_RECENT = "10"
+process.env.PERMISSION_GUARD_DENY_WINDOW = "50"
 // Phase-4-Flip: Die versionierte Config steht auf decisions/off; diese
 // Harness prueft bewusst das lokale Verhalten (Mock-fetch) - Backends per
 // Env auf systemone pinnen, damit loadConfig() in setup() lokal bleibt.

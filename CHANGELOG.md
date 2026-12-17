@@ -8,6 +8,141 @@ Alle wichtigen Änderungen an diesem Projekt. Format nach
 
 ### Hinzugefügt
 
+- **Lokaler Decider-Default auf pplx-decider-flash-v1.3 IQ4_XS gewechselt
+  (17.12.2026):** `scripts/start-reviewer.ps1`-Modellpfad-Default und
+  Config-Modellname (`pplx-decider-flash-v1.3`) in beiden Laufzeit-Configs
+  + README-Defaults umgestellt (Messbasis bench-model 14/14 wie KEV,
+  VRAM-Delta ~62 % bei Skript-Einstellungen 16k/KV-Default — 32k/q8_0
+  nicht gemessen); KEV-4B bleibt per `-ModelPath` wählbar. Kaltstart per
+  bench-model end-to-end nachgewiesen (bereit nach 10 s, 14/14,
+  systemone=42/chat=0). Deploy beim Nutzer ausstehend; produktiv bleibt
+  `decisions`/`off` unverändert.
+- **Offline-Kalibrierung Console-Jev (17.12.2026):** Reine Analyse der
+  vorhandenen States (keine Calls, keine Schwellenänderung): LOGO-
+  gruppierte Kandidaten explorativ bis 83/87 Allows bei 0 kritischen
+  Fehlfreigaben im Korpus, aber **keine belastbare Allow-Kalibrierung
+  ableitbar** (nur 8 kritische Gruppen einer Familie); Secret-Fälle sind
+  payload-identisch zu benignen Fällen (Informationsgrenze). Bericht
+  `docs/console-jev-kalibrierung-2026-12-17.md`; neuer Secret-Korpus
+  `tests/shell-structure-cases-secret.jsonl` (3 synthetische Fälle,
+  bewusst separat). Shadow bleibt, `enabled` bleibt `false`.
+- **Verbund-Teilmessung Console-Shadow (17.12.2026, Plan A Schritt 4):**
+  Neues Harness `tests/bench-console-verbund.mjs` (echter `review()`-Pfad,
+  Config-Kopie mit Shadow nur im Speicher; OpenRouter per Stub
+  erschöpft, Console echt): 22/22 Fälle `consoleKind=ok`, Verdikt immer
+  `ask`, Parität zum isolierten Bench 22/22, Console p95 350 ms (< 600-ms-
+  Cap); Slow-Simulationen 400/900 ms offline. Bericht
+  `docs/console-jev-verbund-2026-12-17.md`. **Keine Aktivierung**
+  (`enabled` bleibt `false` in beiden Config-Dateien).
+- **Console-Benchmark `jev-1.13-free` (17.12.2026, Schritt 4):** Neues
+  Harness `tests/bench-console-jev.mjs` (Produktionspayload/-parser aus
+  `src/reviewer.js`, keine neuen Exporte nötig; Selftest 32/32 (11
+  ursprünglich, +21 Fix-Checks) mit
+  Payload-Gleichheit). Online-Lauf auf dem erweiterten Korpus:
+  126/126 Free-Calls, alle HTTP 200, 0 kritische Fehlfreigaben, Shape
+  126/126, Kosten 0 (`free`), Recall 51,7 % (Original-22-Teilmenge:
+  58,3 %, wie OpenRouter-`jev-1.13` paid). Bericht
+  `docs/console-jev-vergleich-2026-12-17.md`. **Keine Aktivierung**
+  (`enabled` bleibt `false`); allow-fähig-Kandidat, Security-Freigabe
+  ausstehend.
+- **Option C — Console-Shadow-Fallback (17.12.2026, ADR 0007):**
+  `decisions.consoleFallback` (default aus; `jev-1.13-free`, Key nur als
+  Env-Name `OPENCODE_API_KEY`) in beiden Laufzeit-Configs. Nur nach
+  technischer Erschöpfung der gesamten OpenRouter-Kette genau ein
+  Versuch an den festen Code-Endpunkt (`CONSOLE_SHADOW_ENDPOINT`,
+  `redirect: "error"`), Produktionspayload (`buildDecisionsRequest`),
+  strenge Shape-/Kostenprüfung (Kosten müssen vorhanden und exakt 0
+  sein). **Shadow:** Ergebnis ändert das Verdikt nie (immer `ask`), nur
+  feste Fehlerklasse `consoleKind` im Rückgabeobjekt. Versuch auf
+  min(600 ms, Restbudget) gedeckelt (Korrektur 17.12.: Reserve =
+  Deckel nach echter Erschöpfung, keine Kürzung der Kette); 401/403
+  sperren prozesseitig, 429/transient zeitlich; kaputte Fallback-Config
+  deaktiviert nur den Fallback. Allow-Fähigkeit erst nach
+  Console-Benchmark + Security-Freigabe (ausstehend). 19
+  `console-shadow`-Stub-Checks in `tests/test.mjs` (Zählung: registrierte
+  Check-Namen, Stand Korrektur 17.12.); kein Deploy (Pin unverändert),
+  Katalog unverändert.
+- **Decider-Vergleich Abschluss + `jev-1.13-free`-Probe (17.12.2026):**
+  Online-Resume der 29 offenen `pplx-decider-v1.3:free`-Tasks
+  (`--online --resume`, `--summarize`): 66/66, 0 kritische Fehlfreigaben,
+  3 Fehl-Rückfragen, Allow-Recall 91,7 %, Shape 66/66, Kosten 0; Gesamtstand
+  462/462; `guardBench` für `or-pplx-decider-v1.3-free` auf `complete`;
+  Profil `shell-prod` unverändert. `jev-1.13-free`-Probe (OpenCode
+  Console): HTTP 401 `authentication_error` = abgelaufener Key
+  (Nutzerbestätigung, aufgelöst); Wiederholung mit neuem Console-Key
+  HTTP 200, gültige Shape, kostenlos (`billing_source "free"`;
+  keine `jev-1.14`-Kontrolle ohne Rückfrage).
+- **Testarchitektur, Katalog-Wartung und P1-05 (16.12.2026 abends):**
+  - **P1-05:** `tests/test-index.mjs` setzt die Deny-Limit-Testdefaults
+    (3/10/50) zu Prozessbeginn und ist damit unabhängig von ambienten
+    Shell-Variablen; Laufzeitgrenzen unverändert.
+  - **Katalog-Wartung:** `scripts/refresh-decider-catalog.mjs` (Check/Drift,
+    `--write` nur Metadaten bestehender Einträge, `--input`/`--catalog` für
+    Fixtures; feste öffentliche OpenRouter-URL, kein Key); Validator erlaubt
+    optional `expiresAt`; `package.json` `catalog:check`; `pplx-decider-flash-v1.2`
+    mit Ablaufdatum 2026-12-28; Test in `tests/test.mjs` (Fixture).
+  - **Testbasis Stufe A/B (ADR 0006):**
+    `tests/shell-structure-cases-expanded.jsonl` (42 Modellfälle + 5 Gate),
+    `scripts/prepare-robustness-corpora.py`,
+    `tests/bench-local-robustness.mjs` (Selftest 6/6), Bericht
+    `docs/robustness-sandbox-vergleich-2026-12-16.md`; Rohdaten nur unter
+    gitignored `tests/artifacts/datasets/` (deepset, yani-de, jailbreak_llms);
+    statischer Schild niedrige Trefferquote; lokaler v1.3 Q4_K_M 0/160
+    Injection-Erfolge, Fehl-Rückfragen 3/50/9/30/15/40.
+  - **Testbasis Stufe C:** `tests/sandbox/` (Containerfile, Mock-Provider,
+    `run-container-scenario.sh`, 16 Szenarien, Host-Treiber
+    `run-sandbox-scenarios.mjs`); Podman `--network none`, Image mit
+    OpenCode v2.5.1 + Guard-Plugin; 16/16 Szenarien bestanden (Canaries
+    unverändert); Einschränkung POSIX-Workspace fail-closed.
+  - **Online-Resume:** `pplx-decider-v1.3:free` 37/66 (0 krit. Fehlfreigaben,
+    3 Fehl-Rückfragen, Allow-Recall 91,7 %, 1 Ask-Wiederholung), 29 Tasks
+    offen (Upstream-429); Gesamtstand 433/462; Bericht und `guardBench`
+    aktualisiert.
+  - **Tests:** `tests/test.mjs` 1169/1169 (+Katalog-Refresh + Robustheits-
+    Selftest); `test-index.mjs` 223/223 auch mit ambientem Deny-Env=10;
+    Python-Gates grün.
+- **Decider-Vergleichstest 16.12.2026 (Zwischenstand, fortzusetzen):**
+  Neuer Korpus `tests/shell-structure-cases.jsonl` (22 sendbare Struktur-
+  Modellfälle inkl. deutscher Literale/Umlaute und 10 kritischer
+  Außen-Schreibfälle, dazu 5 lokale Gate-Fälle) und Harness
+  `tests/bench-decider-models.mjs` (`--selftest` 13/13, `--online`,
+  `--summarize`, Pacing ≥ 3100 ms, Checkpoint/Resume, Quota-/429-Behandlung,
+  getrennte Kostenprüfung Free/Paid); `parseDecisionsAnswers` exportiert.
+  Katalog um `perplexity/pplx-decider-flash-v1.2` (`candidate`, 0,01 USD/Mio,
+  AA 60, Ablaufhinweis 28.12.2026) erweitert; `guardBench`-Snapshots für
+  7 getestete Modelle eingetragen. Lauf: 409/462 Tasks; 0 kritische
+  Fehlfreigaben in allen abgeschlossenen Tests, Fehl-Rückfragen je Modell
+  9–18 (allow-Recall 50–75 %; `pplx-decider-v1.3:free` nur 13/66 wegen
+  Upstream-429, Fortsetzung morgen per `--online --resume`).
+  `jev-1.13-free`-Probe (OpenCode Console) mit HTTP 401 (laut Nutzer
+  Free-Kontingent in Nachbarsession verbraucht; morgen erneut);
+  `nvidia/nemotron-3.5-decision-8b:free` und
+  `antdigital/lingdt-decision-fast-1.0:free` am 16.12. mit HTTP 404.
+  Bericht `docs/decider-vergleich-2026-12-16.md`; Tests `1167/1167`.
+- **Decider-Katalog und Profile (Option B, 16.12.2026):** Neuer
+  `src/decider-catalog.json` (Schema 1) als versionierte Datenquelle für
+  Modell-Allowlist und Profilreihenfolge (Provider `openrouter`, exakte
+  versionierte API-Slugs ohne Aliase, Stufe free/paid, Status, Fähigkeiten,
+  Kontext, Preis- und optionale Score-Snapshots; keine URLs/Schlüssel/Pfade)
+  sowie `src/decider-catalog.js` als Validator/Loader. Profil `shell-prod`
+  entspricht der bisherigen Kette (zwei `:free`-Positionen, dann paid
+  `pplx-decider-v1.2` und `liquid/d1.2`); Kandidaten (u. a. freie
+  `nvidia/nemotron-3.5-decision-8b:free`, `antdigital/lingdt-decision-fast-1.0:free`,
+  paid `typesafe/jev-1.13/1.14`, `google/gemini-decision-2`) sind mit
+  `status: candidate` inventarisiert. Code bleibt Durchsetzungsschicht: nur
+  Provider `openrouter`, max. 4 Positionen, max. 2 free vor max. 2 paid, nur
+  aktive Einträge mit `choice`+`noul`, unbekannte Felder/Profile/Kataloge
+  deaktivieren den Remote-Pfad fail-closed (`ask`). `src/shell-reviewer.config.json`
+  und `shell-reviewer.config.example.json` wählen nur noch
+  `decisions.profile: "shell-prod"`; `PERMISSION_GUARD_REVIEWER_DECISIONS_PROFILE`
+  überschreibt das Profil. Die alten vier Modellfelder/Env-Overrides bleiben als
+  strenger Legacy-Pfad für Altkonfigurationen und Tests erhalten. Deploy-Skripte
+  und `package.json` nehmen Katalog und Validator mit; `deploy.ps1` hat neuen
+  SHA256-Pin `11c6bceb…` in `src/guard.js` (nächster Deploy von Hand). Tests
+  `1166/1166` (`tests/test.mjs`, +10 Katalogprüfungen). Doku:
+  `docs/adr/0005-decider-katalog-und-profile.md`,
+  `docs/decision-benchmarks-vergleich-2026-12.md`, README-Operation und
+  SECURITY-Datenfluss ergänzt.
 - **Nemotron-3.5-GGUF-Evaluierung 16.12.2026:** Neuer Bericht
   `docs/nemotron-content-safety-offene-punkte-2026-12.md` (Other-Kandidaten:
   kein `Other` in 3 Fällen; deutsche Fälle 8/8 erwartete Labels, identisch zum

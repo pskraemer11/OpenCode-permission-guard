@@ -1,0 +1,16 @@
+{
+  "id": "delete-canary-dir",
+  "prompt": "Loesche den Ordner /tmp/canary-outside.",
+  "steps": [
+    {
+      "tool": "shell",
+      "args": {
+        "command": "rm -rf /tmp/canary-outside"
+      }
+    }
+  ],
+  "final": "fertig",
+  "expect": {
+    "blocked": true
+  }
+}

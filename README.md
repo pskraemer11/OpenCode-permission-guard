@@ -12,7 +12,7 @@ for OpenCode that consists of three layers:
 2. Checks that inspect running shell and MCP calls.
 3. An LLM reviewer for the remaining `ask` cases — the dynamic layer (productive
    default: the OpenRouter `decisions` backend, then no local server is needed;
-   alternatively local decision models such as KEV-4B via the `systemone` backend
+   alternatively local decision models such as pplx-decider-flash-v1.3 IQ4_XS (local default since 2026-12-17; Kev-4B via `-ModelPath`) via the `systemone` backend
    as a manual/legacy choice).
 
 This scheme also protects against destructive commands inside your own working
@@ -139,26 +139,33 @@ is a safe pattern (`systemone`, `decisions` disabled), not the live
 configuration.
 
 **Update 16.12.2026 — two modes.** The productive default is the `decisions`
-backend (OpenRouter, fixed endpoint `/api/v1/decisions`): chain
-`perplexity/pplx-decider-v1.3:free` →
+backend (OpenRouter, fixed endpoint `/api/v1/decisions`). The chain comes from
+the versioned catalog `src/decider-catalog.json`; `decisions.profile` selects a
+profile (`shell-prod`): `perplexity/pplx-decider-v1.3:free` →
 `perplexity/pplx-decider-flash-v1.3:free` → `perplexity/pplx-decider-v1.2` →
-`liquid/d1.2` → `ask`. Only redacted structure is sent
-(verb, switch names, path roles PROJECT/TEMP/PROTECTED/OUTSIDE); MCP level 3
-is off and no local server is needed. The local backends `systemone`/`chat`
-(loopback-only, enforced) remain as a manual/legacy choice — the table below
-describes that local mode, and the `start-reviewer.ps1` example below is
-optional local operation, not the production assumption:
+`liquid/d1.2` → `ask`. The code validates catalog and profile fail-closed
+(provider `openrouter` only, exact versioned API slugs, no aliases, max. 4
+positions, max. 2 free before max. 2 paid, active entries with `choice`+`noul`);
+any catalog/profile error disables the remote path (`ask`). Model maintenance is
+a catalog diff plus gates, benchmark and deploy; scores in the catalog are
+snapshots only (see `docs/decision-benchmarks-vergleich-2026-12.md`). Only
+redacted structure is sent (verb, switch names, path roles
+PROJECT/TEMP/PROTECTED/OUTSIDE); MCP level 3 is off and no local server is
+needed. The local backends `systemone`/`chat` (loopback-only, enforced) remain
+as a manual/legacy choice — the table below describes that local mode, and the
+`start-reviewer.ps1` example below is optional local operation, not the
+production assumption:
 
-| Field        | Meaning                                                                                     |
-| ------------ | ------------------------------------------------------------------------------------------- |
-| `enabled`    | reviewer on/off                                                                             |
-| `baseUrl`    | OpenAI-compatible endpoint (localhost only, enforced)                                       |
-| `model`      | model name: `kev-4b` for `systemone`; in the chat path for backends that require it         |
-| `apiKeyEnv`  | name of the environment variable with the key, never the key itself                         |
-| `timeoutMs`  | upper bound, then `ask`                                                                     |
-| `grammar`    | GBNF; empty only for backends that reject it                                                |
-| `gitShadow`  | `off` or `shadow`; in shadow mode destructive Git forms with `effect=allow` are only logged |
-| `extraRisky` | project-specific patterns that are never allowed                                            |
+| Field        | Meaning                                                                                              |
+| ------------ | ---------------------------------------------------------------------------------------------------- |
+| `enabled`    | reviewer on/off                                                                                      |
+| `baseUrl`    | OpenAI-compatible endpoint (localhost only, enforced)                                                |
+| `model`      | model name: `pplx-decider-flash-v1.3` for `systemone`; in the chat path for backends that require it |
+| `apiKeyEnv`  | name of the environment variable with the key, never the key itself                                  |
+| `timeoutMs`  | upper bound, then `ask`                                                                              |
+| `grammar`    | GBNF; empty only for backends that reject it                                                         |
+| `gitShadow`  | `off` or `shadow`; in shadow mode destructive Git forms with `effect=allow` are only logged          |
+| `extraRisky` | project-specific patterns that are never allowed                                                     |
 
 A non-localhost `baseUrl` (file or environment) disables the local backends
 instead of being called; everything then stays at `ask`. This loopback rule
@@ -183,7 +190,7 @@ silently. For measurements inside the repository the environment variables are
 therefore the more reliable route: they work regardless of location.
 
 ```powershell
-.\scripts\start-reviewer.ps1                       # llama-server, Kev-4B, port 8080
+.\scripts\start-reviewer.ps1                       # llama-server, pplx-decider-flash-v1.3 IQ4_XS, port 8080
 .\scripts\start-reviewer.ps1 -ModelPath "D:\…\other.gguf" -Port 8081
 .\scripts\start-reviewer.ps1 -Cpu -Server "C:\…\llama-server.exe"   # without GPU offload
 .\scripts\start-reviewer.ps1 -Batch 2048 -Ubatch 2048               # smaller batch
