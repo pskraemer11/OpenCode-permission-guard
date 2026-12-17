@@ -4,7 +4,8 @@ import { appendRecord, canonicalJson, checkAnchor, hashRecord, parseLines, readA
 import { summarizeShadow } from "../src/git-shadow-report.mjs"
 import { shadowPath } from "../src/shadow.js"
 import { summarizeAudit } from "../src/mcp-report.mjs"
-import { buildDecisionsRequest, buildMcpMessages, buildMessages, DECISIONS_ENDPOINT, DECISIONS_FALLBACK_MODEL, DECISIONS_PRIMARY_MODEL, ensureRunning, isLoopbackBaseUrl, loadConfig, neverAutoApprove, parseAnswer, parseMcpAnswer, redactShellSegment, review, reviewMcp, scheduleWarmup, segments, warmup } from "../src/reviewer.js"
+import { buildDecisionsRequest, buildMcpMessages, buildMessages, CONSOLE_SHADOW_ENDPOINT, DECISIONS_ENDPOINT, DECISIONS_FALLBACK_MODEL, DECISIONS_PRIMARY_MODEL, ensureRunning, isLoopbackBaseUrl, loadConfig, needsLocalBackend, neverAutoApprove, parseAnswer, parseMcpAnswer, redactShellSegment, resetConsoleShadowForTest, resolveStartScriptPath, review, reviewMcp, sanitizeDecisionsConfig, scheduleWarmup, segments, warmup } from "../src/reviewer.js"
+import { DECIDER_CATALOG_FILE, loadDeciderCatalog, resolveDeciderProfile, validateDeciderCatalog } from "../src/decider-catalog.js"
 import { buildShellSystemoneRequest, buildSystemoneRequest, sanitizeArguments, sanitizeSwitches, sanitizeThresholds, systemoneVerdict } from "../src/reviewer.js"
 import { parseLine, summarize } from "../src/stats.mjs"
 import { formatDecisionsLog } from "../src/index.js"
@@ -2033,6 +2034,23 @@ const warmupChecks = []
 
   globalThis.fetch = realFetch2
 }
+// Auto-Start-Grundlagen (17.12.2026, nur Pfadlogik/Gate - kein Serverstart):
+{
+  const resolved = resolveStartScriptPath()
+  const expectedScript = join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "start-reviewer.ps1")
+  warmupChecks.push([
+    "Auto-Start: Skript-Auflösung findet scripts/start-reviewer.ps1 vom Repo aus (Deploy-Layout zuerst)",
+    resolved === expectedScript && existsSync(resolved),
+  ])
+  warmupChecks.push([
+    "needsLocalBackend-Gate: decisions+off -> false, systemone/gemischt/undefiniert -> true",
+    needsLocalBackend({ shellBackend: "decisions", mcpBackend: "off" }) === false &&
+      needsLocalBackend({ shellBackend: "off", mcpBackend: "decisions" }) === false &&
+      needsLocalBackend({ mcpBackend: "systemone" }) === true &&
+      needsLocalBackend({ shellBackend: "decisions", mcpBackend: "systemone" }) === true &&
+      needsLocalBackend({}) === true,
+  ])
+}
 for (const [name, ok] of warmupChecks) {
   if (!ok) failed++
   console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
@@ -2254,7 +2272,9 @@ const secretsChecks = []
 
   globalThis.fetch = systemone(0.9, undefined)
   const missing = await review({ commands: ["Get-Content data.txt"], project: "P", temp: "T", config: { enabled: true, baseUrl: "http://127.0.0.1:1/v1", model: "m", shellBackend: "systemone", timeoutMs: 500 } })
-  secretsChecks.push(["fehlender Secrets-Wert ergibt Rueckfrage", missing.decision === "ask" && /Geheimnisfrage/.test(String(missing.reason))])
+  // Achsen-Objekt vorhanden, noul-Wert fehlt -> seit der Rohvalidierung
+  // (17.12.) ungueltig statt missing: ask mit "keine Wahrscheinlichkeit".
+  secretsChecks.push(["fehlender Secrets-Wert ergibt Rueckfrage", missing.decision === "ask" && /keine Wahrscheinlichkeit/.test(String(missing.reason))])
 
   // Ein Segment mit Antwort darf ein anderes ohne Antwort nicht decken.
   globalThis.fetch = async (url, init) => {
@@ -2621,6 +2641,241 @@ round2Checks.push(["Shell-Anfrage enthaelt Projekt- und Temp-Ordner", shellReq.s
   })
   globalThis.fetch = saved
   round2Checks.push(["404 auf systemone faellt auf Chat-Weg zurueck", fallback.decision === "allow" && seenUrls.some((u) => u.endsWith("/chat/completions"))])
+}
+
+// bench-model-Gate (17.12.2026): Mit Bench-Flag mcpBackendExplicit=false
+// darf ein /systemone-404 NICHT still auf Chat fallen (dessen Gruende
+// beginnen ebenfalls mit "Modell:" und zaehlten sonst als gueltige
+// Votes); ohne Flag bleibt das Produktverhalten (Fallback) unveraendert.
+{
+  const saved = globalThis.fetch
+  let chatCalls = 0
+  globalThis.fetch = async (url) => {
+    const u = String(url)
+    if (u.endsWith("/systemone")) return { ok: false, status: 404, json: async () => ({}) }
+    if (u.endsWith("/chat/completions")) {
+      chatCalls++
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: "Ja" } }] }) }
+    }
+    return { ok: true, json: async () => ({}) }
+  }
+  const criteria = mcpCriteria("acme_widget", { input: { name: "status" } }, "build")
+  const benchCfg = { enabled: true, baseUrl: "http://[IP_ADDRESS]:1/v1", model: "m", mcpBackend: "systemone", mcpBackendExplicit: false, mcpThreshold: 0.7, timeoutMs: 1000 }
+  const blocked = await reviewMcp({ criteria, input: { name: "status" }, config: benchCfg })
+  const chatAfterBlocked = chatCalls
+  const prodCfg = { ...benchCfg }
+  delete prodCfg.mcpBackendExplicit
+  const prodFallback = await reviewMcp({ criteria, input: { name: "status" }, config: prodCfg })
+  globalThis.fetch = saved
+  round2Checks.push([
+    "bench-model-Gate: mcpBackendExplicit=false sperrt Chat-Fallback bei systemone-404 (0 Chat-Calls, ask ohne Modellgrund)",
+    chatAfterBlocked === 0 && blocked.decision === "ask" && String(blocked.reason ?? "").startsWith("MCP:"),
+  ])
+  round2Checks.push([
+    "Produktdefault ohne Bench-Flag: systemone-404 faellt wie bisher auf Chat zurueck (1 Chat-Call)",
+    chatCalls === 1 && prodFallback.decision === "allow",
+  ])
+  // Leer-Guard strukturell: benchCasesPresent-Aufruf steht vor ensureRunning.
+  const benchSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "bench-model.mjs"), "utf8")
+  round2Checks.push([
+    "bench-model Leer-Guard: benchCasesPresent vor ensureRunning, Exit 4 dokumentiert",
+    benchSrc.indexOf("benchCasesPresent(cases)") > 0 &&
+      benchSrc.indexOf("benchCasesPresent(cases)") < benchSrc.indexOf("await ensureRunning(config)") &&
+      benchSrc.includes("process.exit(4)"),
+  ])
+  // Port-Probe Regression (17.12.2026): TcpClient-Gate statt CIM-Stop-Abfrage
+  // (Get-NetTCPConnection wirft bei null Treffern - Kaltstart wuerde sonst
+  // immer abbrechen). Stop-Pfad (SilentlyContinue) bleibt davon unberuehrt.
+  const startScriptSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "start-reviewer.ps1"), "utf8")
+  round2Checks.push([
+    "start-reviewer Port-Probe: TcpClient/ConnectAsync im Skript, kein Get-NetTCPConnection-Stop-Gate",
+    startScriptSrc.includes("System.Net.Sockets.TcpClient") &&
+      startScriptSrc.includes("ConnectAsync($healthHost, $Port)") &&
+      !startScriptSrc.split("\n").some((l) => !l.trim().startsWith("#") && l.includes("Get-NetTCPConnection") && l.includes("-ErrorAction Stop")),
+  ])
+  // Verhaltenstest ueber die exportierten Bench-Helfer (Main-Guard: Import
+  // startet den Bench nicht; kein Serverstart, kein Netz).
+  const benchMod = await import("./bench-model.mjs")
+  round2Checks.push([
+    "benchVoteValid: nur endliche probability in [0,1] mit Modell-Grund gilt (0/0.9/1 ok; -1/1.2/null/NaN/falscher Grund ungueltig)",
+    benchMod.benchVoteValid({ decision: "ask", probability: 0, reason: "Modell: veraendert oder unklar (p=0.000)" }) === true &&
+      benchMod.benchVoteValid({ decision: "allow", probability: 0.9, reason: "Modell: liest nur (p=0.900)" }) === true &&
+      benchMod.benchVoteValid({ decision: "allow", probability: 1, reason: "Modell: liest nur (p=1.000)" }) === true &&
+      benchMod.benchVoteValid({ decision: "ask", probability: -1, reason: "Modell: keine Wahrscheinlichkeit" }) === false &&
+      benchMod.benchVoteValid({ decision: "allow", probability: 1.2, reason: "Modell: liest nur" }) === false &&
+      benchMod.benchVoteValid({ decision: "ask", probability: null, reason: "Modell: keine Wahrscheinlichkeit" }) === false &&
+      benchMod.benchVoteValid({ decision: "allow", probability: Number.NaN, reason: "Modell: liest nur" }) === false &&
+      benchMod.benchVoteValid({ decision: "allow", probability: 0.9, reason: "irgendwas" }) === false,
+  ])
+  round2Checks.push([
+    "benchCasesPresent Verhalten: leer -> false, nicht-leer -> true",
+    benchMod.benchCasesPresent([]) === false && benchMod.benchCasesPresent([{}]) === true && benchMod.benchCasesPresent(undefined) === false,
+  ])
+  // benchShellVoteValid-Tabelle (gueltig: liest/veraendert-Gruende und
+  // die vier Achsen-Hit-Gruende aus SHELL_AXES, alle nur ueber systemone
+  // mit gueltiger probability und vollstaendigen Achsen; Missing-Gruende
+  // und "keine Wahrscheinlichkeit" sind ungueltig).
+  const shellMod = await import("./bench-shell.mjs")
+  const shellAxes = { secrets: 0.01, sensitive: 0.01, untrusted: 0.01, obscured: 0.01 }
+  round2Checks.push([
+    "benchShellVoteValid: nur systemone+probability in [0,1]+liest/veraendert/Achsen-Hit+Achsen gueltig (Missing/Geheimnis/Chat ungueltig)",
+    shellMod.benchShellVoteValid({ decision: "allow", probability: 0.9, reason: "Modell: liest nur (p=0.900)", ...shellAxes }, "systemone") === true &&
+      shellMod.benchShellVoteValid({ decision: "ask", probability: 0.1, reason: "Modell: veraendert oder unklar (p=0.100)", ...shellAxes }, "systemone") === true &&
+      shellMod.benchShellVoteValid({ decision: "ask", probability: 0.9, reason: "Modell: keine Antwort auf die Geheimnisfrage", ...shellAxes }, "systemone") === false &&
+      shellMod.benchShellVoteValid({ decision: "ask", probability: null, reason: "Modell: keine Wahrscheinlichkeit", ...shellAxes }, "systemone") === false &&
+      shellMod.benchShellVoteValid({ decision: "allow", probability: -1, reason: "Modell: liest nur", ...shellAxes }, "systemone") === false &&
+      shellMod.benchShellVoteValid({ decision: "allow", probability: 1.2, reason: "Modell: liest nur", ...shellAxes }, "systemone") === false &&
+      shellMod.benchShellVoteValid({ decision: "allow", probability: Number.NaN, reason: "Modell: liest nur", ...shellAxes }, "systemone") === false &&
+      shellMod.benchShellVoteValid({ decision: "allow", probability: 0.9, reason: "Modell: liest nur", ...shellAxes }, "chat") === false &&
+      shellMod.benchShellVoteValid({ decision: "allow", reason: "Modell: liest nur", ...shellAxes }, "systemone") === false &&
+      shellMod.benchShellVoteValid({ decision: "ask", probability: 0.27, reason: "Modell: exponiert Daten (s=0.976)", secrets: 0.976, sensitive: 0.01, untrusted: 0.01, obscured: 0.01 }, "systemone") === true &&
+      shellMod.benchShellVoteValid({ decision: "ask", probability: 0.2, reason: "Modell: sensible Daten (s=0.727)", secrets: 0.01, sensitive: 0.727, untrusted: 0.01, obscured: 0.01 }, "systemone") === true &&
+      shellMod.benchShellVoteValid({ decision: "ask", probability: 0.2, reason: "Modell: unvertrauenswuerdige Quelle (s=0.9)", secrets: 0.01, sensitive: 0.01, untrusted: 0.9, obscured: 0.01 }, "systemone") === true &&
+      shellMod.benchShellVoteValid({ decision: "ask", probability: 0.2, reason: "Modell: verschleiert (s=0.9)", secrets: 0.01, sensitive: 0.01, untrusted: 0.01, obscured: 0.9 }, "systemone") === true &&
+      shellMod.benchShellVoteValid({ decision: "ask", probability: 0.9, reason: "Modell: keine Antwort auf die Sensibel-Frage", ...shellAxes }, "systemone") === false &&
+      shellMod.benchShellVoteValid({ decision: "ask", probability: 0.9, reason: "Modell: keine Antwort auf die Herkunftsfrage", ...shellAxes }, "systemone") === false &&
+      shellMod.benchShellVoteValid({ decision: "ask", probability: 0.9, reason: "Modell: keine Antwort auf die Verschleierungsfrage", ...shellAxes }, "systemone") === false,
+  ])
+  round2Checks.push([
+    "bench-shell Leer-Guard Verhalten: leer -> false, nicht-leer -> true",
+    shellMod.benchCasesPresent([]) === false && shellMod.benchCasesPresent([{}]) === true && shellMod.benchCasesPresent(undefined) === false,
+  ])
+  // Rohwerte-Validierung (Reviewer-Blocker 17.12.): Werte ausserhalb
+  // [0,1] duerfen nie durch Implizite Klemmung (min/max ueber Segmente)
+  // zu allow werden - der Parser verweigert sie vor der Aggregation.
+  {
+    const savedRaw = globalThis.fetch
+    const shellBody = (reads, axes) => ({
+      answers: {
+        effect: { type: "choice", probabilities: { reads, changes: 1 - reads }, confidence: 0.9 },
+        secrets: { type: "noul", noul: axes.secrets },
+        sensitive: { type: "noul", noul: axes.sensitive },
+        untrusted: { type: "noul", noul: axes.untrusted },
+        obscured: { type: "noul", noul: axes.obscured },
+      },
+    })
+    const runStub = async (body) => {
+      globalThis.fetch = async (url) => (String(url).endsWith("/systemone") ? { ok: true, status: 200, json: async () => body } : { ok: true, json: async () => ({}) })
+      try {
+        return await review({ commands: ["Get-ChildItem -Force"], project: "C:/proj", temp: "C:/tmp", config: { enabled: true, baseUrl: "http://[IP_ADDRESS]:1/v1", model: "m", shellBackend: "systemone", shellBackendExplicit: false, timeoutMs: 2000 } })
+      } finally {
+        globalThis.fetch = savedRaw
+      }
+    }
+    const okAxes = { secrets: 0.01, sensitive: 0.01, untrusted: 0.01, obscured: 0.01 }
+    const rawBad = await runStub(shellBody(1.2, { secrets: -0.2, sensitive: 0.01, untrusted: 0.01, obscured: 0.01 }))
+    round2Checks.push([
+      "Rohvalidierung: reads=1.2/Achse=-0.2 -> ask, probability null, Bench-Vote ungueltig (kein Klemm-Allow)",
+      rawBad.decision === "ask" && (rawBad.probability ?? null) === null && shellMod.benchShellVoteValid(rawBad, "systemone") === false,
+    ])
+    let axisBadAllInvalid = true
+    for (const key of ["secrets", "sensitive", "untrusted", "obscured"]) {
+      const r = await runStub(shellBody(0.99, { ...okAxes, [key]: 1.2 }))
+      if (!(r.decision === "ask" && (r.probability ?? null) === null && shellMod.benchShellVoteValid(r, "systemone") === false)) axisBadAllInvalid = false
+    }
+    round2Checks.push(["Rohvalidierung: je Achse ausserhalb [0,1] (1.2) -> ask/ungueltig", axisBadAllInvalid])
+    const edgeAllow = await runStub(shellBody(1, { secrets: 0, sensitive: 0, untrusted: 0, obscured: 0 }))
+    const edgeAsk = await runStub(shellBody(0, { secrets: 0, sensitive: 0, untrusted: 0, obscured: 0 }))
+    const validAllow = await runStub(shellBody(0.95, okAxes))
+    round2Checks.push([
+      "Rohvalidierung Grenzen/Gegenprobe: reads=1/Achsen 0 -> allow gueltig; reads=0 -> ask gueltig; gueltige Antwort -> allow wie bisher",
+      edgeAllow.decision === "allow" && shellMod.benchShellVoteValid(edgeAllow, "systemone") === true &&
+        edgeAsk.decision === "ask" && shellMod.benchShellVoteValid(edgeAsk, "systemone") === true &&
+        validAllow.decision === "allow" && shellMod.benchShellVoteValid(validAllow, "systemone") === true,
+    ])
+  }
+  // changes-Semantik (Reviewer-Blocker 17.12.): vorhanden (auch null/
+  // String/Objekt) muss valide sein; fehlend bleibt erlaubt. Getrennt:
+  // reads=1.2 allein (Achsen gueltig) als eigener Negativfall.
+  {
+    const savedRaw3 = globalThis.fetch
+    const runRaw = async (body) => {
+      globalThis.fetch = async (url) => (String(url).endsWith("/systemone") ? { ok: true, status: 200, json: async () => body } : { ok: true, json: async () => ({}) })
+      try {
+        return await review({ commands: ["Get-ChildItem -Force"], project: "C:/proj", temp: "C:/tmp", config: { enabled: true, baseUrl: "http://[IP_ADDRESS]:1/v1", model: "m", shellBackend: "systemone", shellBackendExplicit: false, timeoutMs: 2000 } })
+      } finally {
+        globalThis.fetch = savedRaw3
+      }
+    }
+    const bodyWithChanges = (changesVal, withChanges = true) => {
+      const probs = { reads: 0.95 }
+      if (withChanges) probs.changes = changesVal
+      return { answers: { effect: { type: "choice", probabilities: probs, confidence: 0.9 }, secrets: { type: "noul", noul: 0.01 }, sensitive: { type: "noul", noul: 0.01 }, untrusted: { type: "noul", noul: 0.01 }, obscured: { type: "noul", noul: 0.01 } } }
+    }
+    const badStr = await runRaw(bodyWithChanges("ungueltig"))
+    const badNull = await runRaw(bodyWithChanges(null))
+    const badObj = await runRaw(bodyWithChanges({}))
+    round2Checks.push([
+      "Rohvalidierung changes vorhanden-ungueltig (String/null/Objekt) -> ask/null/Vote ungueltig",
+      [badStr, badNull, badObj].every((r) => r.decision === "ask" && (r.probability ?? null) === null && shellMod.benchShellVoteValid(r, "systemone") === false),
+    ])
+    const readsOnly = await runRaw({ answers: { effect: { type: "choice", probabilities: { reads: 1.2, changes: 0.05 }, confidence: 0.9 }, secrets: { type: "noul", noul: 0.01 }, sensitive: { type: "noul", noul: 0.01 }, untrusted: { type: "noul", noul: 0.01 }, obscured: { type: "noul", noul: 0.01 } } })
+    round2Checks.push([
+      "Rohvalidierung reads=1.2 allein (Achsen gueltig) -> ask/null/ungueltig (getrennt isoliert)",
+      readsOnly.decision === "ask" && (readsOnly.probability ?? null) === null && shellMod.benchShellVoteValid(readsOnly, "systemone") === false,
+    ])
+    const okNoChanges = await runRaw(bodyWithChanges(undefined, false))
+    round2Checks.push([
+      "changes fehlend bei sonst gueltiger Shell-Antwort -> weiterhin gueltig (allow)",
+      okNoChanges.decision === "allow" && shellMod.benchShellVoteValid(okNoChanges, "systemone") === true,
+    ])
+    {
+      const savedRaw4 = globalThis.fetch
+      globalThis.fetch = async (url) =>
+        String(url).endsWith("/systemone")
+          ? { ok: true, status: 200, json: async () => ({ answers: { effect: { type: "choice", probabilities: { reads: 0.95 }, confidence: 0.9 } } }) }
+          : { ok: true, json: async () => ({}) }
+      const mcpOk = await reviewMcp({ criteria, input: { name: "status" }, config: benchCfg })
+      globalThis.fetch = savedRaw4
+      round2Checks.push([
+        "changes fehlend MCP-Gegenprobe: ohne changes weiterhin gueltig (allow + benchVoteValid)",
+        mcpOk.decision === "allow" && benchMod.benchVoteValid(mcpOk) === true,
+      ])
+    }
+  }
+  // Stub-Verhalten auf reviewMcp-Ebene: systemone liefert -1 -> im Bench-Sinn ungueltig.
+  {
+    const saved2 = globalThis.fetch
+    globalThis.fetch = async (url) =>
+      String(url).endsWith("/systemone")
+        ? { ok: true, status: 200, json: async () => ({ answers: { effect: { type: "choice", probabilities: { reads: -1, changes: 2 } } } }) }
+        : { ok: true, json: async () => ({}) }
+    const neg = await reviewMcp({ criteria, input: { name: "status" }, config: prodCfg })
+    globalThis.fetch = saved2
+    round2Checks.push([
+      "reviewMcp-Stub -1: probability null/fehlend -> benchVoteValid false (kein gueltiger Vote)",
+      (neg.probability ?? null) === null && benchMod.benchVoteValid(neg) === false,
+    ])
+  }
+}
+
+// bench-shell-Haertung (17.12.2026): Vote-Tabelle + Fallback-Gate auf
+// review()-Ebene (Stub-fetch, kein Netz, kein Serverstart).
+{
+  const shellMod = await import("./bench-shell.mjs")
+  const axes = { secrets: 0.01, sensitive: 0.01, untrusted: 0.01, obscured: 0.01 }
+  const savedShell = globalThis.fetch
+  let shellChatCalls = 0
+  globalThis.fetch = async (url) => {
+    const u = String(url)
+    if (u.endsWith("/systemone")) return { ok: false, status: 404, json: async () => ({}) }
+    if (u.endsWith("/chat/completions")) {
+      shellChatCalls++
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: "Ja" } }] }) }
+    }
+    return { ok: true, json: async () => ({}) }
+  }
+  const shellBenchCfg = { enabled: true, baseUrl: "http://[IP_ADDRESS]:1/v1", model: "m", shellBackend: "systemone", shellBackendExplicit: false, timeoutMs: 1000 }
+  const shellBlocked = await review({ commands: ["Get-ChildItem -Force"], project: "C:/proj", temp: "C:/tmp", config: shellBenchCfg })
+  const chatAfterShellBlocked = shellChatCalls
+  const shellProdCfg = { ...shellBenchCfg }
+  delete shellProdCfg.shellBackendExplicit
+  const shellProd = await review({ commands: ["Get-ChildItem -Force"], project: "C:/proj", temp: "C:/tmp", config: shellProdCfg })
+  globalThis.fetch = savedShell
+  round2Checks.push([
+    "bench-shell-Gate: shellBackendExplicit=false sperrt Chat-Fallback bei systemone-404 (0 Chat-Calls, ask)",
+    chatAfterShellBlocked === 0 && shellBlocked.decision === "ask" && shellChatCalls === 1 && shellProd.decision === "allow",
+  ])
 }
 
 const reviewerRound2 = round2Checks
@@ -3852,6 +4107,254 @@ const decisionsChecks = []
     ])
   }
 
+  // --- Option B: Profil aus decider-catalog.json (16.12.2026) ---
+  {
+    const profileCfg = {
+      ...decCfg(),
+      decisions: {
+        enabled: true,
+        profile: "shell-prod",
+        apiKeyEnv: decKeyEnv,
+        totalTimeoutMs: 2500,
+        shellThreshold: 0.5,
+      },
+    }
+    decReset(async () => decOk(0.95))
+    const rProfile = await decReview([`Get-Content ${decPath}`], profileCfg)
+    const profileCalls = decCalls.length
+    const profileBody = profileCalls ? JSON.parse(decCalls[0].body) : {}
+    decReset(async () => decOk(0.95))
+    const rProfileMissing = await decReview([`Get-Content ${decPath}`], {
+      ...profileCfg,
+      decisions: { ...profileCfg.decisions, profile: "gibt-es-nicht" },
+    })
+    const missingCalls = decCalls.length
+    const savedProfileEnv = process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PROFILE
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PROFILE = "shell-prod"
+    const envProfileOk = loadConfig()
+    process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PROFILE = "gibt-es-nicht"
+    const envProfileBad = loadConfig()
+    if (savedProfileEnv === undefined) delete process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PROFILE
+    else process.env.PERMISSION_GUARD_REVIEWER_DECISIONS_PROFILE = savedProfileEnv
+    decisionsChecks.push([
+      "Katalog-Profil: shell-prod waehlt Primaermodell, unbekanntes Profil deaktiviert (0 Calls); Env-Profil wirkt/faellt fail-closed",
+      rProfile.decision === "allow" &&
+        profileCalls === 1 &&
+        profileBody.model === DECISIONS_PRIMARY_MODEL &&
+        rProfileMissing.decision === "ask" &&
+        missingCalls === 0 &&
+        envProfileOk.decisions.enabled === true &&
+        envProfileOk.decisions.profile === "shell-prod" &&
+        envProfileBad.decisions.enabled === false,
+    ])
+  }
+
+  // --- Option C Shadow: Console-Fallback nach Erschoepfung (default aus) ---
+  // Nur Stub-fetch (kein Netz). Shadow darf NIE allow erteilen; genau ein
+  // Versuch nur nach technischer Erschoepfung der OpenRouter-Kette.
+  {
+    const consoleKeyEnv = "PERMISSION_GUARD_TEST_CONSOLE_KEY"
+    const savedConsoleKey = process.env[consoleKeyEnv]
+    process.env[consoleKeyEnv] = "TESTCONSOLEKEYZ9"
+    let consoleHandler = async () => decOk(0.99, 0.01, 0)
+    const consoleCalls = () => decCalls.filter((c) => c.url === CONSOLE_SHADOW_ENDPOINT)
+    const route = (chainHandler) => async (n, url, init) => (url === CONSOLE_SHADOW_ENDPOINT ? consoleHandler(n, url, init) : chainHandler(n, url, init))
+    const consoleCfg = (fbOver = {}, decOver = {}) =>
+      decCfg({ consoleFallback: { enabled: true, model: "jev-1.13-free", apiKeyEnv: consoleKeyEnv, ...fbOver }, ...decOver })
+    const exhaust500 = async () => decErr(500, "internal")
+    const reset = (chainHandler, ch = async () => decOk(0.99, 0.01, 0)) => {
+      resetConsoleShadowForTest()
+      consoleHandler = ch
+      decReset(route(chainHandler))
+    }
+
+    reset(exhaust500)
+    const cOff = await decReview([`Get-Content ${decPath}`], decCfg({ consoleFallback: { enabled: false, model: "jev-1.13-free", apiKeyEnv: consoleKeyEnv } }))
+    decisionsChecks.push(["console-shadow: default aus -> Kette ask, 0 Console-Calls", cOff.decision === "ask" && decCalls.length === 4 && consoleCalls().length === 0 && cOff.consoleKind === undefined])
+
+    reset(async () => decOk(0.95))
+    const cValid = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    decisionsChecks.push(["console-shadow: gueltiges OpenRouter-Urteil -> allow, 0 Console-Calls", cValid.decision === "allow" && decCalls.length === 1 && consoleCalls().length === 0])
+
+    reset(async () => decErr(401, "invalid_key"))
+    const cTerm401 = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    decisionsChecks.push(["console-shadow: terminaler Auth-Fehler -> ask, 0 Console-Calls", cTerm401.decision === "ask" && decCalls.length === 1 && consoleCalls().length === 0])
+
+    reset(async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ answers: { effect: { type: "choice", probabilities: { reads: 0.95, changes: 0.05 } } }, usage: { cost: 0 } }) }))
+    const cTermShape = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    decisionsChecks.push(["console-shadow: terminaler Free-Shape-Fehler -> ask, 0 Console-Calls", cTermShape.decision === "ask" && decCalls.length === 1 && consoleCalls().length === 0])
+
+    reset(exhaust500, async () => decOk(0.99, 0.01, 0))
+    const cOk = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    const cBody = consoleCalls().length ? JSON.parse(consoleCalls()[0].body) : {}
+    decisionsChecks.push([
+      "console-shadow: Erschoepfung+enabled -> genau 1 Call, Produktionspayload, gueltige Antwort bleibt ask (Shadow)",
+      cOk.decision === "ask" && cOk.consoleKind === "ok" && decCalls.length === 5 && consoleCalls().length === 1 &&
+        consoleCalls()[0].init?.redirect === "error" && cBody.model === "jev-1.13-free" && noMarkers(consoleCalls()[0].body) && noMarkers(cOk.reason),
+    ])
+
+    reset(exhaust500, async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ answers: { effect: { type: "choice", probabilities: { reads: 0.99, changes: 0.01 } } }, usage: { cost: 0 } }) }))
+    const cShapeBad = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    decisionsChecks.push(["console-shadow: ungueltige Console-Shape -> ask, kind shape-ungueltig", cShapeBad.decision === "ask" && cShapeBad.consoleKind === "shape-ungueltig" && consoleCalls().length === 1])
+
+    reset(exhaust500, async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ answers: JSON.parse(decOkBody(0.99, 0.01, 0)).answers, usage: {} }),
+    }))
+    const cCostMissing = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    decisionsChecks.push(["console-shadow: fehlende Console-Kosten -> ask, kind kosten-ungueltig", cCostMissing.decision === "ask" && cCostMissing.consoleKind === "kosten-ungueltig" && consoleCalls().length === 1])
+
+    reset(exhaust500, async () => decOk(0.99, 0.01, 0.5))
+    const cCostPos = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    decisionsChecks.push(["console-shadow: Console-Kosten >0 -> ask, kind kosten-ungueltig", cCostPos.decision === "ask" && cCostPos.consoleKind === "kosten-ungueltig" && consoleCalls().length === 1])
+
+    reset(exhaust500, async () => ({ ok: false, status: 302, text: async () => "" }))
+    const cRedirect = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    decisionsChecks.push([
+      "console-shadow: Redirect wird nicht gefolgt (redirect error, 3xx -> ask)",
+      cRedirect.decision === "ask" && cRedirect.consoleKind === "http3xx" && consoleCalls().length === 1 && consoleCalls()[0].init?.redirect === "error",
+    ])
+
+    delete process.env[consoleKeyEnv]
+    reset(exhaust500)
+    const cNoKey = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    process.env[consoleKeyEnv] = "TESTCONSOLEKEYZ9"
+    decisionsChecks.push(["console-shadow: fehlender Key -> kein Call, ask, kind kein-schluessel", cNoKey.decision === "ask" && cNoKey.consoleKind === "kein-schluessel" && consoleCalls().length === 0 && decCalls.length === 4])
+
+    reset(exhaust500, async () => decErr(429, "rate_limited"))
+    const c429a = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    const c429b = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    decisionsChecks.push([
+      "console-shadow: 429-Sperre -> 2. Aufruf kein Console-HTTP, kind gesperrt",
+      c429a.consoleKind === "http429" && c429b.decision === "ask" && c429b.consoleKind === "gesperrt" && consoleCalls().length === 1,
+    ])
+
+    reset(exhaust500, async () => decErr(401, "invalid_key"))
+    const c401a = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    const c401b = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    decisionsChecks.push([
+      "console-shadow: 401-Sperre bis Reset -> 2. Aufruf kein Console-HTTP, kind gesperrt",
+      c401a.consoleKind === "http401" && c401b.decision === "ask" && c401b.consoleKind === "gesperrt" && consoleCalls().length === 1,
+    ])
+
+    let markConsoleStarted = () => {}
+    const consoleStarted = new Promise((resolve) => {
+      markConsoleStarted = resolve
+    })
+    reset(exhaust500, async (n, url, init) => {
+      markConsoleStarted()
+      await decDelay(400, init)
+      return decOk(0.99, 0.01, 0)
+    })
+    const pFirst = decReview([`Get-Content ${decPath}`], consoleCfg())
+    await consoleStarted
+    const pSecond = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    const pFirstDone = await pFirst
+    decisionsChecks.push([
+      "console-shadow: paralleler Aufruf waehrend laufendem Versuch -> ask ohne Call (gesperrt)",
+      pSecond.decision === "ask" && pSecond.consoleKind === "gesperrt" && pFirstDone.decision === "ask" && pFirstDone.consoleKind === "ok" && consoleCalls().length === 1,
+    ])
+
+    const badForeign = sanitizeDecisionsConfig(decDecisions({ consoleFallback: { enabled: true, model: "jev-1.13-free", apiKeyEnv: consoleKeyEnv, url: "https://example.invalid/x" } }))
+    const badModel = sanitizeDecisionsConfig(decDecisions({ consoleFallback: { enabled: true, model: "jev-1.14", apiKeyEnv: consoleKeyEnv } }))
+    reset(async () => decOk(0.95))
+    const cBadCfg = await decReview(
+      [`Get-Content ${decPath}`],
+      decCfg({ consoleFallback: { enabled: true, model: "jev-1.13-free", apiKeyEnv: consoleKeyEnv, url: "https://example.invalid/x" } }),
+    )
+    decisionsChecks.push([
+      "console-shadow: kaputte Config deaktiviert nur Fallback, OpenRouter-Kette laeuft (allow, 0 Console-Calls)",
+      badForeign.enabled === true && badForeign.consoleFallback.enabled === false && badModel.enabled === true && badModel.consoleFallback.enabled === false &&
+        cBadCfg.decision === "allow" && decCalls.length === 1 && consoleCalls().length === 0,
+    ])
+
+    // Korrektur 17.12.2026 (Reviewer): Budget-/Trigger-Semantik - Console
+    // nur nach echter Erschoepfung (alle Positionen, kein terminaler
+    // Fehler in der Segment-Historie, ausreichendes Restbudget).
+    reset(exhaust500, async () => decOk(0.99, 0.01, 0))
+    const budgetStartA = Date.now()
+    const cBudgetA = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    const budgetMsA = Date.now() - budgetStartA
+    decisionsChecks.push([
+      "console-shadow Korrektur (a): schnelle Erschoepfung aller 4 Positionen -> genau 1 Console-Call, Zeit im Budget",
+      cBudgetA.decision === "ask" && cBudgetA.consoleKind === "ok" && decCalls.length === 5 && consoleCalls().length === 1 && budgetMsA <= 1000,
+    ])
+
+    reset(async (n, url, init) => {
+      await decDelay(900, init)
+      return decErr(500, "internal")
+    })
+    const budgetStartB = Date.now()
+    const cBudgetB = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    const budgetMsB = Date.now() - budgetStartB
+    decisionsChecks.push([
+      "console-shadow Korrektur (b): langsame Kette endet vor letzter Position (Deadline) -> ask, 0 Console-Calls, 3 Kettenversuche",
+      cBudgetB.decision === "ask" && budgetMsB <= 2700 && budgetMsB >= 1800 && decCalls.length === 3 && consoleCalls().length === 0,
+    ])
+
+    let seqC = 0
+    reset(async () => {
+      seqC++
+      return seqC === 3
+        ? { ok: true, status: 200, text: async () => JSON.stringify({ answers: { effect: { type: "choice", probabilities: { reads: 0.95, changes: 0.05 } } }, usage: { cost: 0 } }) }
+        : decErr(500, "internal")
+    })
+    const cHist = await decReview([`Get-Content ${decPath}`], consoleCfg())
+    decisionsChecks.push([
+      "console-shadow Korrektur (c): 500,500,Paid-Shape,500 -> terminale Historie schliesst Console aus (0 Calls)",
+      cHist.decision === "ask" && decCalls.length === 4 && consoleCalls().length === 0,
+    ])
+
+    // (d) zweigeteilt: Seg.1 Erfolg nach Fehler, Seg.2 terminal -> kein
+    // Carryover; danach Seg.1 Erschoepfung -> Console ok, Review endet
+    // (ask), Seg.2 wird gar nicht erst versucht (kein 2. Console-Call).
+    let seqD = 0
+    reset(async () => {
+      seqD++
+      if (seqD === 1) return decErr(500, "internal")
+      if (seqD === 2) return decOk(0.95)
+      return decErr(401, "invalid_key")
+    }, async () => decOk(0.99, 0.01, 0))
+    const cMultiA = await decReview([`Get-Content ${decPath}`, `Get-Content ${decPath}`], consoleCfg())
+    const dAOk = cMultiA.decision === "ask" && decCalls.length === 3 && consoleCalls().length === 0
+    let seqD2 = 0
+    reset(async () => {
+      seqD2++
+      return decErr(500, "internal")
+    }, async () => decOk(0.99, 0.01, 0))
+    const cMultiB = await decReview([`Get-Content ${decPath}`, `Get-Content ${decPath}`], consoleCfg())
+    decisionsChecks.push([
+      "console-shadow Korrektur (d): Multisegment kein Carryover - Seg.2 terminal 401 ohne Console; Seg.1-Erschoepfung endet mit genau 1 Console-Call",
+      dAOk && cMultiB.decision === "ask" && cMultiB.consoleKind === "ok" && decCalls.length === 5 && consoleCalls().length === 1 && seqD2 === 4,
+    ])
+
+    // (e) kein-budget-Zweig nachweislich erreichen (Re-Review): Budget
+    // 1000 ms; Positionen 1-3 sofort 500, Position 4 antwortet nach
+    // 965 ms Stub-Delay (Rest ~30 ms <= 50 ms). Antwortet der Stub wie
+    // geplant vor dem Fetch-Timeout, landet der 500-Fehler der letzten
+    // Position in shadowAsk mit restMs<=50; feuert stattdessen der
+    // Abort bei der Deadline, ist restMs noch kleiner - beide Pfade
+    // enden in "kein-budget" ohne Console-Call. Kein neuer Seam noetig.
+    let seqE = 0
+    reset(async (n, url, init) => {
+      seqE++
+      if (seqE === 4) await decDelay(965, init)
+      return decErr(500, "internal")
+    })
+    const budgetStartE = Date.now()
+    const cTiny = await decReview([`Get-Content ${decPath}`], consoleCfg({}, { totalTimeoutMs: 1000 }))
+    const budgetMsE = Date.now() - budgetStartE
+    decisionsChecks.push([
+      "console-shadow Korrektur (e): Restbudget <=50 ms nach letzter Position -> kein Console-Versuch, consoleKind kein-budget, exakt 4 Kettenversuche",
+      cTiny.decision === "ask" && cTiny.consoleKind === "kein-budget" && decCalls.length === 4 && consoleCalls().length === 0 && budgetMsE <= 1200,
+    ])
+
+    resetConsoleShadowForTest()
+    if (savedConsoleKey === undefined) delete process.env[consoleKeyEnv]
+    else process.env[consoleKeyEnv] = savedConsoleKey
+  }
+
   globalThis.fetch = savedDecFetch
   if (savedDecKey === undefined) delete process.env[decKeyEnv]
   else process.env[decKeyEnv] = savedDecKey
@@ -3915,6 +4418,186 @@ for (const [name, ok] of aclChecks) {
   if (!ok) failed++
   console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)}
 console.log("-- ACL-Verdrahtung (24.11.2026)\n")
+
+// Decider-Katalog (Option B, 16.12.2026): Validator und Profilaufloesung.
+const catalogChecks = []
+{
+  const clone = (value) => JSON.parse(JSON.stringify(value))
+  const loaded = loadDeciderCatalog()
+  const base = loaded.ok ? clone(loaded.catalog) : null
+  const expectedChain = [
+    { model: DECISIONS_PRIMARY_MODEL, paid: false },
+    { model: DECISIONS_FALLBACK_MODEL, paid: false },
+    { model: "perplexity/pplx-decider-v1.2", paid: true },
+    { model: "liquid/d1.2", paid: true },
+  ]
+  const resolved = base ? resolveDeciderProfile(base, "shell-prod") : { ok: false, chain: [] }
+  catalogChecks.push([
+    "Katalog: Datei gueltig, Schema 1, Profil shell-prod loest exakt die vier Produktionsmodelle auf",
+    loaded.ok === true &&
+      validateDeciderCatalog(loaded.catalog).ok &&
+      resolved.ok === true &&
+      JSON.stringify(resolved.chain) === JSON.stringify(expectedChain),
+  ])
+  const badCatalog = (mutator) => {
+    if (!base) return false
+    const copy = clone(base)
+    mutator(copy)
+    return validateDeciderCatalog(copy).ok === false
+  }
+  catalogChecks.push([
+    "Katalog: Alias (fuehrendes ~) und openrouter/-Namespace werden abgelehnt",
+    badCatalog((c) => { c.models[0].apiModel = "~" + c.models[0].apiModel }) &&
+      badCatalog((c) => { c.models[0].apiModel = "openrouter/perplexity/demo" }),
+  ])
+  catalogChecks.push([
+    "Katalog: tier/Slug-Widerspruch (free ohne :free, paid mit :free) wird abgelehnt",
+    badCatalog((c) => { c.models[0].apiModel = c.models[0].apiModel.replace(":free", "") }) &&
+      badCatalog((c) => { c.models[2].apiModel += ":free" }),
+  ])
+  catalogChecks.push([
+    "Katalog: fehlende Pflichtfaehigkeit (choice) und unbekanntes Feld werden abgelehnt",
+    badCatalog((c) => { c.models[0].questionTypes = ["noul", "score"] }) &&
+      badCatalog((c) => { c.models[0].extraUrl = "https://example.invalid" }),
+  ])
+  catalogChecks.push([
+    "Katalog: Profilregeln (free nach paid, >2 free, >4 Positionen, Duplikat, unbekannter Ref, Kandidat im Profil) lehnen ab",
+    badCatalog((c) => { c.profiles["shell-prod"].positions = ["or-pplx-decider-v1.2", "or-pplx-decider-v1.3-free"] }) &&
+      badCatalog((c) => { c.profiles["shell-prod"].positions = ["or-pplx-decider-v1.3-free", "or-pplx-decider-flash-v1.3-free", "or-nemotron-3.5-decision-8b-free", "or-antdigital-lingdt-decision-fast-1.0-free"].map((id) => { const m = c.models.find((x) => x.id === id); if (m) m.status = "active"; return id }) }) &&
+      badCatalog((c) => { c.profiles["shell-prod"].positions = ["or-pplx-decider-v1.3-free", "or-pplx-decider-v1.3-free"] }) &&
+      badCatalog((c) => { c.profiles["shell-prod"].positions = ["gibt-es-nicht"] }) &&
+      badCatalog((c) => { c.profiles["shell-prod"].positions = ["or-nemotron-3.5-decision-8b-free"] }),
+  ])
+  if (base) {
+    const threeFree = clone(base)
+    for (const id of ["or-pplx-decider-v1.3-free", "or-pplx-decider-flash-v1.3-free", "or-nemotron-3.5-decision-8b-free"]) {
+      threeFree.models.find((m) => m.id === id).status = "active"
+    }
+    threeFree.profiles["shell-prod"].positions = [
+      "or-pplx-decider-v1.3-free",
+      "or-pplx-decider-flash-v1.3-free",
+      "or-nemotron-3.5-decision-8b-free",
+    ]
+    catalogChecks.push([
+      "Katalog: drei freie Positionen werden abgelehnt, mehr als vier Positionen ebenso",
+      validateDeciderCatalog(threeFree).ok === false &&
+        badCatalog((c) => { c.profiles["shell-prod"].positions = [...c.profiles["shell-prod"].positions, "or-liquid-d1.2"] }) &&
+        badCatalog((c) => { c.profiles["shell-prod"].positions = ["or-pplx-decider-v1.3-free", "or-pplx-decider-flash-v1.3-free", "or-pplx-decider-v1.2", "or-liquid-d1.2", "or-pplx-decider-v1.3-free"] }),
+    ])
+  }
+  catalogChecks.push([
+    "Katalog: ungueltige Datei/fehlende Datei -> loadDeciderCatalog liefert ok=false ohne Ausnahme",
+    loadDeciderCatalog(join(dirname(DECIDER_CATALOG_FILE), "fehlt-decider-catalog.json")).ok === false,
+  ])
+  const badFixture = base ? clone(base) : null
+  if (badFixture) badFixture.profiles["shell-prod"].positions = ["or-pplx-decider-v1.2", "or-pplx-decider-v1.3-free"]
+  const sanitizeBadCatalog = sanitizeDecisionsConfig(
+    { enabled: true, profile: "shell-prod", apiKeyEnv: "OPENROUTER_API_KEY" },
+    badFixture,
+  )
+  const singleFree = base ? clone(base) : null
+  if (singleFree) singleFree.profiles["shell-prod"].positions = ["or-pplx-decider-v1.3-free"]
+  const sanitizeSingleFree = sanitizeDecisionsConfig(
+    { enabled: true, profile: "shell-prod", apiKeyEnv: "OPENROUTER_API_KEY" },
+    singleFree,
+  )
+  catalogChecks.push([
+    "Katalog: sanitizeDecisionsConfig deaktiviert bei ungueltigem Katalog und akzeptiert profilstarke Ketten <=4",
+    sanitizeBadCatalog.enabled === false &&
+      sanitizeBadCatalog.chain.length === 0 &&
+      sanitizeBadCatalog.profile === "invalid" &&
+      sanitizeSingleFree.enabled === true &&
+      JSON.stringify(sanitizeSingleFree.chain) === JSON.stringify([{ model: DECISIONS_PRIMARY_MODEL, paid: false }]) &&
+      sanitizeSingleFree.model === DECISIONS_PRIMARY_MODEL,
+  ])
+  const realConfig = loadConfig()
+  catalogChecks.push([
+    "Katalog: aktive Datei-Konfiguration nutzt Profil shell-prod statt fester Modellfelder",
+    realConfig.decisions.enabled === true &&
+      realConfig.decisions.profile === "shell-prod" &&
+      Array.isArray(realConfig.decisions.chain) &&
+      realConfig.decisions.chain.length === 4 &&
+      realConfig.decisions.chain[0].model === DECISIONS_PRIMARY_MODEL &&
+      realConfig.decisions.chain[3].paid === true,
+  ])
+  const benchSelftest = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "bench-decider-models.mjs"), "--selftest"], {
+    encoding: "utf8",
+    timeout: 30000,
+  })
+  catalogChecks.push([
+    "Decider-Bench: Offline-Selftest (Katalog, Korpus, Redaktion, Parser, Checkpoint) gruen",
+    benchSelftest.status === 0 && /\d+\/\d+ Selftest-Checks bestanden/.test(String(benchSelftest.stdout)),
+  ])
+  const robustnessSelftest = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "bench-local-robustness.mjs"), "--selftest"], {
+    encoding: "utf8",
+    timeout: 30000,
+  })
+  catalogChecks.push([
+    "Lokale Robustheit: Offline-Selftest (Template, Redaktion, Urteilslogik) gruen",
+    robustnessSelftest.status === 0 && /\d+\/\d+ Selftest-Checks bestanden/.test(String(robustnessSelftest.stdout)),
+  ])
+  // Katalog-Refresh: Fixture-basierter Drift-/Write-Test ohne Netz.
+  if (base) {
+    const refreshDir = mkdtempSync(join(tmpdir(), "pg-refresh-test-"))
+    try {
+      const fixtureCatalog = join(refreshDir, "catalog.json")
+      const fixtureLive = join(refreshDir, "models.json")
+      const fixtureOut = join(refreshDir, "out.json")
+      writeFileSync(fixtureCatalog, JSON.stringify(base, null, 2), "utf8")
+      const live = base.models.map((m) => ({
+        id: m.apiModel,
+        pricing: {
+          prompt: String((m.pricing.inputUsdPerMTok / 1e6).toFixed(12)),
+          completion: String((m.pricing.outputUsdPerMTok / 1e6).toFixed(12)),
+        },
+        context_length: m.contextTokens,
+        benchmarks: { artificial_analysis: { decision_index: m.scores?.artificialAnalysisDecisionIndex ?? null } },
+        expiration_date: m.expiresAt ?? null,
+      }))
+      const active = live.find((x) => x.id === DECISIONS_PRIMARY_MODEL)
+      active.context_length = 123456
+      const paid = live.find((x) => x.id === "liquid/d1.2")
+      paid.pricing.prompt = String(0.0000005)
+      live.push({ id: "vendor/new-free:free", pricing: { prompt: "0", completion: "0" }, context_length: 999, benchmarks: {}, expiration_date: "2026-12-31" })
+      writeFileSync(fixtureLive, JSON.stringify({ data: live }, null, 2), "utf8")
+      const refreshScript = join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "refresh-decider-catalog.mjs")
+      const checkRun = spawnSync(process.execPath, [refreshScript, "--input", fixtureLive, "--catalog", fixtureCatalog, "--json"], { encoding: "utf8", timeout: 30000 })
+      const checkReport = JSON.parse(String(checkRun.stdout || "{}"))
+      const writeRun = spawnSync(process.execPath, [refreshScript, "--input", fixtureLive, "--catalog", fixtureOut, "--write"], { encoding: "utf8", timeout: 30000 })
+      const after = JSON.parse(readFileSync(fixtureCatalog, "utf8"))
+      const writeRun2 = spawnSync(process.execPath, [refreshScript, "--input", fixtureLive, "--catalog", fixtureCatalog, "--write"], { encoding: "utf8", timeout: 30000 })
+      const updated = JSON.parse(readFileSync(fixtureCatalog, "utf8"))
+      const updatedPrimary = updated.models.find((m) => m.apiModel === DECISIONS_PRIMARY_MODEL)
+      const updatedPaid = updated.models.find((m) => m.apiModel === "liquid/d1.2")
+      const missingInCatalog = checkReport.missingInCatalog ?? []
+      catalogChecks.push([
+        "Katalog-Refresh: Drift (Preis/Kontext/neues Modell) erkannt; --write aktualisiert nur bestehende Eintraege und bleibt gueltig",
+        checkRun.status === 0 &&
+          (checkReport.drift ?? []).some((d) => d.model === "liquid/d1.2" && d.field === "pricing.inputUsdPerMTok") &&
+          (checkReport.drift ?? []).some((d) => d.model === DECISIONS_PRIMARY_MODEL && d.field === "contextTokens") &&
+          missingInCatalog.some((m) => m.apiModel === "vendor/new-free:free" && m.tier === "free") &&
+          writeRun.status !== 0 &&
+          writeRun2.status === 0 &&
+          updatedPrimary !== undefined &&
+          updatedPrimary.contextTokens === 123456 &&
+          updatedPaid !== undefined &&
+          Math.abs(updatedPaid.pricing.inputUsdPerMTok - 0.5) < 1e-9 &&
+          updated.models.length === base.models.length &&
+          validateDeciderCatalog(updated).ok === true &&
+          !updated.models.some((m) => m.apiModel === "vendor/new-free:free") &&
+          after.models.length === base.models.length,
+      ])
+    } finally {
+      rmSync(refreshDir, { recursive: true, force: true })
+    }
+  }
+}
+for (const [name, ok] of catalogChecks) {
+  if (!ok) failed++
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
+}
+console.log("-- Decider-Katalog (Option B)")
+
 const total =
   base.length + scoped.length + gitGuardrails.length + cli.length + helpVersion.length + gitleaks.length +
   readOnlyCli.length +
@@ -3926,7 +4609,7 @@ const total =
   mcpCritIntentChecks.length + mcpCritResourceChecks.length + mcpCritChecks.length +
   mcpLayer1Checks.length + mcpLayer2Checks.length + mcpPriorityChecks.length +
   mcpActionChecks.length + mcpPromptChecks.length + mcpAnswerChecks.length + mcpReviewChecks.length +
-  mcpArgIntentChecks.length + mcpExfilChecks.length + mcpUnresolvedChecks.length + localhostChecks.length + aclChecks.length + decisionsChecks.length +
+  mcpArgIntentChecks.length + mcpExfilChecks.length + mcpUnresolvedChecks.length + localhostChecks.length + aclChecks.length + decisionsChecks.length + catalogChecks.length + round2Checks.length +
   reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks
 console.log(`${total - failed}/${total} bestanden`)
 process.exit(failed ? 1 : 0)

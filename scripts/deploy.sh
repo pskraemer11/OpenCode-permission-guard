@@ -35,7 +35,7 @@ CODEX_TARGET=${PERMISSION_GUARD_CODEX_TARGET:-"$HOME/.codex/hooks"}
 # Ins Ziel kommt nur, was dort laeuft: die Module und die Startskripte. Tests,
 # Fixtures und Messwerkzeuge bleiben im Repo - sie liegen unter tests/ und
 # importieren ../src/, was im flachen Ziel nicht aufloest.
-FILES="src/guard.js src/index.js src/audit.js src/diagnostics.js src/reviewer.js src/shadow.js src/git-shadow-report.mjs README.md README_de.md scripts/start-reviewer.ps1 scripts/bench-reviewer.ps1 scripts/bench-quality.ps1"
+FILES="src/guard.js src/index.js src/audit.js src/diagnostics.js src/reviewer.js src/decider-catalog.js src/decider-catalog.json src/shadow.js src/git-shadow-report.mjs README.md README_de.md scripts/start-reviewer.ps1 scripts/bench-reviewer.ps1 scripts/bench-quality.ps1"
 CODEX_FILES="codex_guard.py"
 CONFIG_NAME="shell-reviewer.config.json"
 CONFIG_EXAMPLE="shell-reviewer.config.example.json"

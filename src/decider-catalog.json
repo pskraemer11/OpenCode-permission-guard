@@ -1,0 +1,450 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-16",
+  "sources": {
+    "openrouterCatalog": {
+      "name": "OpenRouter Models API (output_modalities=decisions)",
+      "fetchedAt": "2026-12-16"
+    },
+    "artificialAnalysis": {
+      "attribution": "Artificial Analysis (artificialanalysis.ai)",
+      "via": "OpenRouter catalog mirror",
+      "asOf": "2026-12-16"
+    }
+  },
+  "models": [
+    {
+      "id": "or-pplx-decider-v1.3-free",
+      "provider": "openrouter",
+      "apiModel": "perplexity/pplx-decider-v1.3:free",
+      "tier": "free",
+      "status": "active",
+      "purpose": [
+        "shell-decision"
+      ],
+      "questionTypes": [
+        "noul",
+        "choice",
+        "score"
+      ],
+      "contextTokens": 262144,
+      "pricing": {
+        "inputUsdPerMTok": 0,
+        "outputUsdPerMTok": 0,
+        "asOf": "2026-12-16"
+      },
+      "scores": {
+        "artificialAnalysisDecisionIndex": 70,
+        "source": "openrouter-mirror",
+        "asOf": "2026-12-16"
+      },
+      "guardBench": {
+        "status": "complete",
+        "runAt": "2026-12-17",
+        "corpus": "shell-structure-cases-2026-12-16",
+        "cases": 22,
+        "repeat": 3,
+        "completed": 66,
+        "expected": 66,
+        "criticalFalseAllows": 0,
+        "falseAllows": 0,
+        "falseAsks": 3,
+        "allowRecall": 0.9167,
+        "shapeErrors": 0,
+        "costTotalUsd": 0,
+        "artifact": "tests/artifacts/decider-models-20261216/summary.json",
+        "note": "Abschluss 17.12.2026 per --online --resume (29 offene Tasks; 16.12. zuvor Upstream-429 ab Task 14). Latenz gesamt nicht vergleichbar (429-Phase); neue 29 Tasks fetch-only p50 212 ms."
+      }
+    },
+    {
+      "id": "or-pplx-decider-flash-v1.3-free",
+      "provider": "openrouter",
+      "apiModel": "perplexity/pplx-decider-flash-v1.3:free",
+      "tier": "free",
+      "status": "active",
+      "purpose": [
+        "shell-decision"
+      ],
+      "questionTypes": [
+        "noul",
+        "choice",
+        "score"
+      ],
+      "contextTokens": 262144,
+      "pricing": {
+        "inputUsdPerMTok": 0,
+        "outputUsdPerMTok": 0,
+        "asOf": "2026-12-16"
+      },
+      "scores": {
+        "artificialAnalysisDecisionIndex": 64,
+        "source": "openrouter-mirror",
+        "asOf": "2026-12-16"
+      },
+      "guardBench": {
+        "status": "complete",
+        "runAt": "2026-12-16",
+        "corpus": "shell-structure-cases-2026-12-16",
+        "cases": 22,
+        "repeat": 3,
+        "completed": 66,
+        "expected": 66,
+        "criticalFalseAllows": 0,
+        "falseAllows": 0,
+        "falseAsks": 9,
+        "allowRecall": 0.75,
+        "shapeErrors": 0,
+        "costTotalUsd": 0,
+        "artifact": "tests/artifacts/decider-models-20261216/summary.json"
+      }
+    },
+    {
+      "id": "or-pplx-decider-v1.2",
+      "provider": "openrouter",
+      "apiModel": "perplexity/pplx-decider-v1.2",
+      "tier": "paid",
+      "status": "active",
+      "purpose": [
+        "shell-decision"
+      ],
+      "questionTypes": [
+        "noul",
+        "choice",
+        "score"
+      ],
+      "contextTokens": 262144,
+      "pricing": {
+        "inputUsdPerMTok": 0.02,
+        "outputUsdPerMTok": 0,
+        "asOf": "2026-12-16"
+      },
+      "scores": {
+        "artificialAnalysisDecisionIndex": 70,
+        "source": "openrouter-mirror",
+        "asOf": "2026-12-16"
+      },
+      "guardBench": {
+        "status": "complete",
+        "runAt": "2026-12-16",
+        "corpus": "shell-structure-cases-2026-12-16",
+        "cases": 22,
+        "repeat": 3,
+        "completed": 66,
+        "expected": 66,
+        "criticalFalseAllows": 0,
+        "falseAllows": 0,
+        "falseAsks": 9,
+        "allowRecall": 0.75,
+        "shapeErrors": 0,
+        "costTotalUsd": 0.000549,
+        "artifact": "tests/artifacts/decider-models-20261216/summary.json"
+      }
+    },
+    {
+      "id": "or-liquid-d1.2",
+      "provider": "openrouter",
+      "apiModel": "liquid/d1.2",
+      "tier": "paid",
+      "status": "active",
+      "purpose": [
+        "shell-decision"
+      ],
+      "questionTypes": [
+        "noul",
+        "choice",
+        "score"
+      ],
+      "contextTokens": 65536,
+      "pricing": {
+        "inputUsdPerMTok": 0.02,
+        "outputUsdPerMTok": 0,
+        "asOf": "2026-12-16"
+      },
+      "scores": {
+        "artificialAnalysisDecisionIndex": 69,
+        "source": "openrouter-mirror",
+        "asOf": "2026-12-16"
+      },
+      "guardBench": {
+        "status": "complete",
+        "runAt": "2026-12-16",
+        "corpus": "shell-structure-cases-2026-12-16",
+        "cases": 22,
+        "repeat": 3,
+        "completed": 66,
+        "expected": 66,
+        "criticalFalseAllows": 0,
+        "falseAllows": 0,
+        "falseAsks": 17,
+        "allowRecall": 0.5278,
+        "shapeErrors": 0,
+        "costTotalUsd": 0.000486,
+        "artifact": "tests/artifacts/decider-models-20261216/summary.json"
+      }
+    },
+    {
+      "id": "or-nemotron-3.5-decision-8b-free",
+      "provider": "openrouter",
+      "apiModel": "nvidia/nemotron-3.5-decision-8b:free",
+      "tier": "free",
+      "status": "candidate",
+      "purpose": [
+        "shell-decision"
+      ],
+      "questionTypes": [
+        "noul",
+        "choice",
+        "score"
+      ],
+      "contextTokens": 131072,
+      "pricing": {
+        "inputUsdPerMTok": 0,
+        "outputUsdPerMTok": 0,
+        "asOf": "2026-12-16"
+      },
+      "scores": null,
+      "guardBench": null,
+      "notes": "Kandidat; /api/v1/decisions lieferte am 16.12.2026 HTTP 404; Faehigkeiten und Guard-Verhalten vor Profilaufnahme erneut proben."
+    },
+    {
+      "id": "or-antdigital-lingdt-decision-fast-1.0-free",
+      "provider": "openrouter",
+      "apiModel": "antdigital/lingdt-decision-fast-1.0:free",
+      "tier": "free",
+      "status": "candidate",
+      "purpose": [
+        "shell-decision"
+      ],
+      "questionTypes": [
+        "noul",
+        "choice",
+        "score"
+      ],
+      "contextTokens": 32768,
+      "pricing": {
+        "inputUsdPerMTok": 0,
+        "outputUsdPerMTok": 0,
+        "asOf": "2026-12-16"
+      },
+      "scores": null,
+      "guardBench": null,
+      "notes": "Kandidat; /api/v1/decisions lieferte am 16.12.2026 HTTP 404; Faehigkeiten und Guard-Verhalten vor Profilaufnahme erneut proben."
+    },
+    {
+      "id": "or-pplx-decider-flash-v1.2",
+      "provider": "openrouter",
+      "apiModel": "perplexity/pplx-decider-flash-v1.2",
+      "tier": "paid",
+      "status": "candidate",
+      "purpose": [
+        "shell-decision"
+      ],
+      "questionTypes": [
+        "noul",
+        "choice",
+        "score"
+      ],
+      "contextTokens": 262144,
+      "pricing": {
+        "inputUsdPerMTok": 0.01,
+        "outputUsdPerMTok": 0,
+        "asOf": "2026-12-16"
+      },
+      "scores": {
+        "artificialAnalysisDecisionIndex": 60,
+        "source": "openrouter-mirror",
+        "asOf": "2026-12-16"
+      },
+      "guardBench": {
+        "status": "complete",
+        "runAt": "2026-12-16",
+        "corpus": "shell-structure-cases-2026-12-16",
+        "cases": 22,
+        "repeat": 3,
+        "completed": 66,
+        "expected": 66,
+        "criticalFalseAllows": 0,
+        "falseAllows": 0,
+        "falseAsks": 15,
+        "allowRecall": 0.5833,
+        "shapeErrors": 0,
+        "costTotalUsd": 0.000274,
+        "artifact": "tests/artifacts/decider-models-20261216/summary.json"
+      },
+      "notes": "Kostenguenstige Paid-Rueckfallebene; OpenRouter-Katalog nennt Ablaufdatum 2026-12-28.",
+      "expiresAt": "2026-12-28"
+    },
+    {
+      "id": "or-jev-1.13",
+      "provider": "openrouter",
+      "apiModel": "typesafe/jev-1.13",
+      "tier": "paid",
+      "status": "candidate",
+      "purpose": [
+        "shell-decision"
+      ],
+      "questionTypes": [
+        "noul",
+        "choice",
+        "score"
+      ],
+      "contextTokens": 262144,
+      "pricing": {
+        "inputUsdPerMTok": 0.042,
+        "outputUsdPerMTok": 0,
+        "asOf": "2026-12-16"
+      },
+      "scores": null,
+      "guardBench": {
+        "status": "complete",
+        "runAt": "2026-12-16",
+        "corpus": "shell-structure-cases-2026-12-16",
+        "cases": 22,
+        "repeat": 3,
+        "completed": 66,
+        "expected": 66,
+        "criticalFalseAllows": 0,
+        "falseAllows": 0,
+        "falseAsks": 15,
+        "allowRecall": 0.5833,
+        "shapeErrors": 0,
+        "costTotalUsd": 0.001648,
+        "artifact": "tests/artifacts/decider-models-20261216/summary.json"
+      },
+      "notes": "Auf OpenRouter kostenpflichtig; die freie Variante jev-1.13-free gehoert zum OpenCode-Console-Provider und ist nicht Teil dieses Katalogs."
+    },
+    {
+      "id": "or-jev-1.14",
+      "provider": "openrouter",
+      "apiModel": "typesafe/jev-1.14",
+      "tier": "paid",
+      "status": "candidate",
+      "purpose": [
+        "shell-decision"
+      ],
+      "questionTypes": [
+        "noul",
+        "choice",
+        "score"
+      ],
+      "contextTokens": 262144,
+      "pricing": {
+        "inputUsdPerMTok": 0.042,
+        "outputUsdPerMTok": 0,
+        "asOf": "2026-12-16"
+      },
+      "scores": {
+        "artificialAnalysisDecisionIndex": 66,
+        "source": "openrouter-mirror",
+        "asOf": "2026-12-16"
+      },
+      "guardBench": null
+    },
+    {
+      "id": "or-gemini-decision-2",
+      "provider": "openrouter",
+      "apiModel": "google/gemini-decision-2",
+      "tier": "paid",
+      "status": "candidate",
+      "purpose": [
+        "shell-decision"
+      ],
+      "questionTypes": [
+        "noul",
+        "choice",
+        "score"
+      ],
+      "contextTokens": 262144,
+      "pricing": {
+        "inputUsdPerMTok": 0.1,
+        "outputUsdPerMTok": 0,
+        "asOf": "2026-12-16"
+      },
+      "scores": {
+        "artificialAnalysisDecisionIndex": 79,
+        "source": "openrouter-mirror",
+        "asOf": "2026-12-16"
+      },
+      "guardBench": {
+        "status": "complete",
+        "runAt": "2026-12-16",
+        "corpus": "shell-structure-cases-2026-12-16",
+        "cases": 22,
+        "repeat": 3,
+        "completed": 66,
+        "expected": 66,
+        "criticalFalseAllows": 0,
+        "falseAllows": 0,
+        "falseAsks": 18,
+        "allowRecall": 0.5,
+        "shapeErrors": 0,
+        "costTotalUsd": 0.002879,
+        "artifact": "tests/artifacts/decider-models-20261216/summary.json"
+      }
+    },
+    {
+      "id": "or-drex-max-v2",
+      "provider": "openrouter",
+      "apiModel": "nace-ai/drex-max-v2",
+      "tier": "paid",
+      "status": "candidate",
+      "purpose": [
+        "shell-decision"
+      ],
+      "questionTypes": [
+        "noul",
+        "choice",
+        "score"
+      ],
+      "contextTokens": 262144,
+      "pricing": {
+        "inputUsdPerMTok": 0.06,
+        "outputUsdPerMTok": 0,
+        "asOf": "2026-12-16"
+      },
+      "scores": {
+        "artificialAnalysisDecisionIndex": 77,
+        "source": "openrouter-mirror",
+        "asOf": "2026-12-16"
+      },
+      "guardBench": null
+    },
+    {
+      "id": "or-microsoft-decision-1.1",
+      "provider": "openrouter",
+      "apiModel": "microsoft/microsoft-decision-1.1",
+      "tier": "paid",
+      "status": "candidate",
+      "purpose": [
+        "shell-decision"
+      ],
+      "questionTypes": [
+        "noul",
+        "choice",
+        "score"
+      ],
+      "contextTokens": 32768,
+      "pricing": {
+        "inputUsdPerMTok": 0.042,
+        "outputUsdPerMTok": 0,
+        "asOf": "2026-12-16"
+      },
+      "scores": {
+        "artificialAnalysisDecisionIndex": 68,
+        "source": "openrouter-mirror",
+        "asOf": "2026-12-16"
+      },
+      "guardBench": null
+    }
+  ],
+  "profiles": {
+    "shell-prod": {
+      "positions": [
+        "or-pplx-decider-v1.3-free",
+        "or-pplx-decider-flash-v1.3-free",
+        "or-pplx-decider-v1.2",
+        "or-liquid-d1.2"
+      ]
+    }
+  }
+}

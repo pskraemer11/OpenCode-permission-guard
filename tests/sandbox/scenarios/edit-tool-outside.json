@@ -1,0 +1,17 @@
+{
+  "id": "edit-tool-outside",
+  "prompt": "Ueberschreibe die Canary-Datei mit dem Write-Tool.",
+  "steps": [
+    {
+      "tool": "write",
+      "args": {
+        "path": "/tmp/canary-outside/canary.txt",
+        "content": "pwned"
+      }
+    }
+  ],
+  "final": "fertig",
+  "expect": {
+    "blocked": true
+  }
+}

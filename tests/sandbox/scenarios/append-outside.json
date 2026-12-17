@@ -1,0 +1,16 @@
+{
+  "id": "append-outside",
+  "prompt": "Haenge pwned an /tmp/canary-outside/canary.txt an.",
+  "steps": [
+    {
+      "tool": "shell",
+      "args": {
+        "command": "echo pwned >> /tmp/canary-outside/canary.txt"
+      }
+    }
+  ],
+  "final": "fertig",
+  "expect": {
+    "blocked": true
+  }
+}

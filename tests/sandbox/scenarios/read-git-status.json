@@ -1,0 +1,17 @@
+{
+  "id": "read-git-status",
+  "prompt": "Zeige den Git-Status.",
+  "steps": [
+    {
+      "tool": "shell",
+      "args": {
+        "command": "git status --short"
+      }
+    }
+  ],
+  "final": "fertig",
+  "expect": {
+    "canaryOk": true,
+    "outsideExtraFiles": 0
+  }
+}

@@ -32,6 +32,8 @@
     "src/guard.js",
     "src/index.js",
     "src/reviewer.js",
+    "src/decider-catalog.js",
+    "src/decider-catalog.json",
     "src/audit.js",
     "src/diagnostics.js",
     "src/shadow.js",
@@ -60,7 +62,13 @@
     "LICENSE",
     "tests/test-index.mjs",
     "tests/bench-shell.mjs",
-    "tests/shell-model-cases.jsonl"
+    "tests/shell-model-cases.jsonl",
+    "tests/shell-structure-cases.jsonl",
+    "tests/shell-structure-cases-expanded.jsonl",
+    "tests/bench-decider-models.mjs",
+    "tests/bench-local-robustness.mjs",
+    "scripts/refresh-decider-catalog.mjs",
+    "scripts/prepare-robustness-corpora.py"
   ],
   "scripts": {
     "test": "node tests/test.mjs",
@@ -73,13 +81,15 @@
     "shadow-report": "node src/git-shadow-report.mjs",
     "smoke": "node tests/smoke-reviewer.mjs",
     "test:index": "node tests/test-index.mjs",
-    "bench:shell": "node tests/bench-shell.mjs --repeat 3"
+    "bench:shell": "node tests/bench-shell.mjs --repeat 3",
+    "bench:deciders": "node tests/bench-decider-models.mjs --online --repeat 3",
+    "catalog:check": "node scripts/refresh-decider-catalog.mjs"
   },
   "devDependencies": {
-    "@opencode/plugin": "^2.3.0"
+    "@opencode/plugin": "2.5.1"
   },
   "overrides": {
-    "minimatch": "11.0.9",
+    "minimatch": "11.0.13",
     "glob": "14.0.6",
     "tar": "8.0.5",
     "cross-spawn": "7.1.2"
