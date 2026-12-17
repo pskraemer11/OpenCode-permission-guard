@@ -94,10 +94,10 @@ try {
     $steps = if ($resume) {
         @(
             "git push -u origin $Branch",
-            "gh pr list --head $Branch --state open (reuse PR, create one otherwise)",
-            "gh pr checks --watch --required",
-            "gh pr checks --json state,name (look for FAILURE)",
-            "gh pr merge --merge --delete-branch",
+            "gh pr list --head $Branch --state open (reuse PR number, create one otherwise)",
+            "gh pr checks <number> --watch --required",
+            "gh pr checks <number> --json state,name (look for FAILURE)",
+            "gh pr merge <number> --merge --delete-branch",
             "git switch $defaultBranch",
             "git pull --ff-only"
         )
@@ -108,10 +108,10 @@ try {
             "git reset --hard origin/$defaultBranch",
             "git switch $Branch",
             "git push -u origin $Branch",
-            "gh pr create --base $defaultBranch --head $Branch --fill",
-            "gh pr checks --watch --required",
-            "gh pr checks --json state,name (look for FAILURE)",
-            "gh pr merge --merge --delete-branch",
+            "gh pr create --base $defaultBranch --head $Branch --fill (capture PR number from output URL; fallback: gh pr list lookup)",
+            "gh pr checks <number> --watch --required",
+            "gh pr checks <number> --json state,name (look for FAILURE)",
+            "gh pr merge <number> --merge --delete-branch",
             "git switch $defaultBranch",
             "git pull --ff-only"
         )
@@ -144,12 +144,31 @@ try {
     # An existing open PR is reused; only without one is a new PR created.
     # Otherwise the second run would fail with "already exists".
     $existing = (& gh pr list --head $Branch --state open --json number --jq '.[0].number' | Out-String).Trim()
+    # Die PR-Nummer wird ab hier explizit mitgefuehrt: Checks und Merge
+    # laufen per Nummer, nicht per Branch-Suche. Der frisch erstellte PR
+    # war ueber die Branch-Suche naemlich nicht auffindbar (Merge-Fehler
+    # vom 17.12.2026) - alle Folgeschritte brauchen die Nummer direkt.
     if ($existing) {
-        "Reusing PR #$existing."
+        $prNumber = $existing
+        "Reusing PR #$prNumber."
     }
     else {
-        & gh pr create --base $defaultBranch --head $Branch --fill
+        $created = (& gh pr create --base $defaultBranch --head $Branch --fill | Out-String).Trim()
         if ($LASTEXITCODE -ne 0) { throw 'Could not create PR.' }
+        if ($created -match '/pull/(\d+)') {
+            $prNumber = $Matches[1]
+        }
+        else {
+            # Fallback: Lookup wie oben, bis ~30 s in Schleife - Nummer
+            # muss vor den Checks feststehen.
+            $lookupDeadline = (Get-Date).AddSeconds(30)
+            while (-not $prNumber -and (Get-Date) -lt $lookupDeadline) {
+                $prNumber = (& gh pr list --head $Branch --state open --json number --jq '.[0].number' | Out-String).Trim()
+                if (-not $prNumber) { Start-Sleep -Seconds 3 }
+            }
+            if (-not $prNumber) { throw "Could not determine PR number for branch $Branch (create output: $created)." }
+        }
+        "Created PR #$prNumber."
     }
 
     # Only required checks block. GitHub occasionally leaves a finished
@@ -169,7 +188,7 @@ try {
     $requiredGrace = (Get-Date).AddSeconds(60)
     $useAllChecks = $false
     while ($true) {
-        $watchArgs = @('pr', 'checks', '--watch')
+        $watchArgs = @('pr', 'checks', $prNumber, '--watch')
         if (-not $useAllChecks) { $watchArgs += '--required' }
         $report = (& gh @watchArgs 2>&1 | Out-String)
         if ($LASTEXITCODE -eq 0) { break }
@@ -195,12 +214,12 @@ try {
         Start-Sleep -Seconds 5
     }
 
-    $failed = & gh pr checks --json state,name --jq '[.[] | select(.state == "FAILURE") | .name] | join(", ")'
+    $failed = & gh pr checks $prNumber --json state,name --jq '[.[] | select(.state == "FAILURE") | .name] | join(", ")'
     if ($failed) {
         throw "Check failed: $failed. Branch $Branch is left in place; $defaultBranch is unchanged."
     }
 
-    & gh pr merge --merge --delete-branch
+    & gh pr merge $prNumber --merge --delete-branch
     if ($LASTEXITCODE -ne 0) { throw 'Merge failed.' }
 
     Invoke-Git @('switch', $defaultBranch) | Out-Null
