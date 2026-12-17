@@ -3,7 +3,7 @@ import { INJECTION_FAMILIES, contextScope, evaluate, gitShadowRecord, injectionH
 import { appendRecord, canonicalJson, checkAnchor, hashRecord, parseLines, readAuditKey, verifyChain } from "../src/audit.js"
 import { summarizeShadow } from "../src/git-shadow-report.mjs"
 import { shadowPath } from "../src/shadow.js"
-import { summarizeAudit } from "../src/mcp-report.mjs"
+import { summarizeAudit, summarizeShield } from "../src/mcp-report.mjs"
 import { buildDecisionsRequest, buildMcpMessages, buildMessages, CONSOLE_SHADOW_ENDPOINT, DECISIONS_ENDPOINT, DECISIONS_FALLBACK_MODEL, DECISIONS_PRIMARY_MODEL, ensureRunning, isLoopbackBaseUrl, loadConfig, needsLocalBackend, neverAutoApprove, parseAnswer, parseMcpAnswer, redactShellSegment, resetConsoleShadowForTest, resolveStartScriptPath, review, reviewMcp, sanitizeDecisionsConfig, scheduleWarmup, segments, warmup } from "../src/reviewer.js"
 import { DECIDER_CATALOG_FILE, loadDeciderCatalog, resolveDeciderProfile, validateDeciderCatalog } from "../src/decider-catalog.js"
 import { buildShellSystemoneRequest, buildSystemoneRequest, sanitizeArguments, sanitizeSwitches, sanitizeThresholds, systemoneVerdict } from "../src/reviewer.js"
@@ -199,7 +199,10 @@ const scoped = [
   ["[System.IO.File]::WriteAllText(\"C:\\p\\CHANGELOG.md\", $row)", "allow"],
   ["$f = \"C:\\p\\x.txt\"\nSet-Content $f \"y\"", "allow"],
   ["Get-Content a.txt > b.txt", "allow"],
-  ["cd \"C:\\p\\sub\"\nNew-Item \"x.md\"", "allow"],
+  // Variante (a) 17.12.: cd ohne Verzeichnis-Nachweis (synthetisch,
+  // kein Anker) -> cwd UNKNOWN -> deny (vorher allow simuliert).
+  // Die allow-Semantik mit echtem Nachweis steht im cd-Real-Block.
+  ["cd \"C:\\p\\sub\"\nNew-Item \"x.md\"", "deny"],
   ["New-Item -Path \"$env:TEMP\\opencode\\x\" -ItemType Directory", "allow"],
 
   // Schreiben ausserhalb -> Rueckfrage
@@ -220,6 +223,141 @@ const scoped = [
   ["$p = Join-Path $env:TEMP \"opencode\\notiz.md\"\nSet-Content -LiteralPath $p \"x\"", "allow"],
   ["$p = Join-Path \"C:\\Windows\" \"x.txt\"\nSet-Content -LiteralPath $p \"x\"", "deny"],
   ["$p = Join-Path $unknown \"x.txt\"\nSet-Content -LiteralPath $p \"x\"", "deny"],
+  // P1-04 Rotfall (PDF-Batch synthetisch): gebundene Variable im Join-Path.
+  ["$source = \"C:\\\\p\"\n$target = Join-Path $source \"Markdown\"\nSet-Content -LiteralPath $target \"x\"", "allow"],
+  ["$source = \"C:\\\\other\"\n$target = Join-Path $source \"x.txt\"\nSet-Content -LiteralPath $target \"x\"", "deny"],
+  ["$target = Join-Path \"C:\\\\p\\\\.git\" \"config\"\nSet-Content -LiteralPath $target \"x\"", "deny"],
+  // P1-04 Stufen 2-4: Bindung/Neuzuweisung/Interpolation/Join/Env/Schleife.
+  ["$p = \"C:\\\\p\\\\x.txt\"\n$p = $unknown\nSet-Content -LiteralPath $p \"x\"", "deny"],
+  ["Set-Content -LiteralPath $p \"x\"\n$p = \"C:\\\\p\\\\x.txt\"", "deny"],
+  ["$p = \"C:\\\\p\"\n$q = \"$p\\\\x.txt\"\nSet-Content -LiteralPath $q \"x\"", "deny"],
+  ["$p = Join-Path \"C:\\\\p\" $unknown\nSet-Content -LiteralPath $p \"x\"", "deny"],
+  ["$s = \"C:\\\\p\"\n$p = Join-Path (Join-Path $s \"a\") \"b.txt\"\nSet-Content -LiteralPath $p \"x\"", "allow"],
+  ["$env:TEMP = \"C:\\\\other\"\nSet-Content -LiteralPath \"$env:TEMP\\\\x.txt\" \"x\"", "deny"],
+  // Unterscheidend: Ohne Mutation waere das Ziel der vertraute Temp-Root
+  // (allow, s. $env:TEMP-Faelle oben) - mit Mutation deny.
+  ["$env:TEMP = \"C:\\\\p\"\nSet-Content -LiteralPath \"$env:TEMP\\\\opencode\\\\evil.txt\" \"x\"", "deny"],
+  ["[System.Environment]::SetEnvironmentVariable(\"TEMP\", \"C:\\\\outside\")\nSet-Content -LiteralPath \"$env:TEMP\\\\opencode\\\\x.txt\" \"x\"", "deny"],
+  ["Set-Content -LiteralPath \"C:\\\\p\\\\`..\\\\evil.txt\" \"x\"", "deny"],
+  ["${env:TEMP} = \"C:\\\\outside\"\nSet-Content -LiteralPath \"$env:TEMP\\\\opencode\\\\x.txt\" \"x\"", "deny"],
+  ["[Environment]::SetEnvironmentVariable(\"TEMP\", \"C:\\\\outside\")\nSet-Content -LiteralPath \"$env:TEMP\\\\opencode\\\\x.txt\" \"x\"", "deny"],
+  ["$params = \"C:\\\\outside\", \"x.txt\"\n$p = Join-Path @params\nSet-Content -LiteralPath $p \"x\"", "deny"],
+  ["$p = Join-Path \"C:\\\\p\" \"`..\\\\evil.txt\"\nSet-Content -LiteralPath $p \"x\"", "deny"],
+  ["foreach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $f = $unknown\n  $o = Join-Path $f \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n}", "deny"],
+  ["foreach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\" -Recurse) {\n  $o = Join-Path $f \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n}", "deny"],
+  ["foreach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\\\\*\") {\n  $o = Join-Path $f \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n}", "deny"],
+  ["Set-Content -LiteralPath \"$env:FOO\\\\x.txt\" \"x\"", "ask"],
+  // Blocker 2 (Reviewer 17.12.): Das tatsaechliche Kind unter der Wurzel
+  // ist statisch nicht beweisbar (Junction nach aussen, geschuetztes
+  // Kindverzeichnis) - markerabgeleitete Schreibziele sind deny, kein
+  // allow ueber Wurzel-Substitution. Bewusste Korrektur der Stufe-4-Aussage.
+  ["foreach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = Join-Path $f \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n}", "deny"],
+  // Blocker 1b: Geschweifte Schleifenvariable wird nicht gebunden; der
+  // Rumpf wird normal klassifiziert (Aussen-Schreiben -> deny, kein Skip).
+  ["foreach (${f} in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = Join-Path ${f} \"out.txt\"\n  Set-Content -LiteralPath \"C:\\\\outside\\\\x.txt\" \"x\"\n}", "deny"],
+  // Blocker 1a: "{" in einem Quote im Kopf darf den Blockanfang nicht
+  // verlegen - Rumpf wird erkannt und das Aussen-Schreiben deny.
+  ["foreach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\\\\{x}\") {\n  $o = Join-Path $f \"out.txt\"\n  Set-Content -LiteralPath \"C:\\\\outside\\\\x.txt\" \"x\"\n}", "deny"],
+  // Blocker 3: Im Rumpf neu gebundene Variable (vorher Aussenziel) darf
+  // nach dem Block kein allow tragen - Bindung verfällt (deny).
+  ["$o = \"C:\\\\outside\\\\evil.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  ["$o = \"C:\\\\outside\\\\evil.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = Join-Path $f \"out.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  // Restblocker (Reviewer 17.12.): Vorzeitige Neuzuweisung der
+  // Schleifenvariablen beendet nur die Marker-Bindung; der Snapshot-
+  // Kontext bleibt bis zum Blockende - danach gesetzte Bindungen
+  // verfallen ebenfalls (vorher allow ueber ueberlebende Bindung).
+  ["$o = \"C:\\\\outside\\\\x.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\\\\empty\") {\n    $f = \"neu\"\n    $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  ["$o = \"C:\\\\outside\\\\x.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\\\\empty\") {\n    $f = \"C:\\\\p\"\n    $o = Join-Path $f \"inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  // Blocker Nested-Stack (Reviewer 17.12.): Aeussere Bindung nach der
+  // inneren Schleife verfällt am aeusseren Blockende (vorher allow).
+  ["$o = \"C:\\\\outside\\\\x.txt\"\nforeach ($a in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  foreach ($b in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n    Write-Output \"x\"\n  }\n  $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  // Zwischenform: Innere Bindung verfällt am inneren Blockende - das
+  // Schreiben im aeusseren Rumpf danach sieht den Aussen-Vorwert (deny).
+  ["$o = \"C:\\\\outside\\\\x.txt\"\nforeach ($a in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  foreach ($b in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n    $o = \"C:\\\\p\\\\inside.txt\"\n  }\n  Set-Content -LiteralPath $o \"x\"\n}", "deny"],
+  // Blocker break/continue-Taint: Snapshot-Gleichheit nach Sprung ist
+  // unzuverlaessig - alle im Rumpf zugewiesenen Namen verfallen (deny).
+  ["$o = \"C:\\\\p\\\\inside.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = \"C:\\\\outside\\\\x.txt\"\n  break\n  $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  ["$o = \"C:\\\\p\\\\inside.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = \"C:\\\\outside\\\\x.txt\"\n  continue\n  $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  ["$o = \"C:\\\\p\\\\inside.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = \"C:\\\\outside\\\\x.txt\"\n  break :outer\n  $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  // Gegenprobe: Schreiben im selben Durchlauf nach Literalbindung
+  // ohne break/continue bleibt erlaubt.
+  ["foreach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = \"C:\\\\p\\\\inside.txt\"\n  Set-Content -LiteralPath $o \"x\"\n}", "allow"],
+  // Tester-Restbefund x1: plain aussen / braced innen - scopeWrites muss
+  // den braced-Rumpf in der endIndex-Rechnung mitzaehlen (deny).
+  ["$o = \"C:\\\\outside\\\\x.txt\"\nforeach ($a in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  foreach (${b} in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n    Write-Output \"x\"\n  }\n  $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  // Gegenprobe braced aussen / plain innen mit Aussen-Schreiben: deny.
+  ["foreach (${a} in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  foreach ($b in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n    Set-Content -LiteralPath \"C:\\\\outside\\\\x.txt\" \"x\"\n  }\n}", "deny"],
+  // break/continue innerhalb von if/try (nicht am Statementanfang):
+  // Erkennung nach Quote-Stripping, Rueckbindung zaehlt nicht mehr.
+  ["$o = \"C:\\\\p\\\\inside.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = \"C:\\\\outside\\\\x.txt\"\n  if ($true) { break }\n  $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  ["$o = \"C:\\\\p\\\\inside.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = \"C:\\\\outside\\\\x.txt\"\n  try { break } catch { }\n  $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  ["$o = \"C:\\\\p\\\\inside.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = \"C:\\\\outside\\\\x.txt\"\n  if ($true) { continue }\n  $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  // Gegenprobe: "break" nur im String taintet nicht (allow bleibt).
+  ["$o = \"C:\\\\p\\\\inside.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  Write-Output \"break\"\n  $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "allow"],
+  // Blocker Back-Edge (Reviewer 17.12.): Schreiben vor der Zuweisung
+  // im Rumpf prueft nur Durchlauf 1; Durchlauf 2 saehe das Aussenziel.
+  ["$o = \"C:\\\\p\\\\inside.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  Set-Content -LiteralPath $o \"x\"\n  $o = \"C:\\\\outside\\\\x.txt\"\n}", "deny"],
+  // Konservativ ebenso: spaetere Bindung mit demselben Literal (deny
+  // ist eine bewusste False-Positive-Grenze, s. Bericht).
+  ["$o = \"C:\\\\p\\\\inside.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  Set-Content -LiteralPath $o \"x\"\n  $o = \"C:\\\\p\\\\inside.txt\"\n}", "deny"],
+  // Blocker cwd-Nulldurchlauf: cd im Rumpf darf einen simulierten
+  // Wechsel nicht ueber einen moeglichen Nulldurchlauf hinweg tragen.
+  ["cd \"C:\\\\outside\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  cd \"C:\\\\p\"\n}\nSet-Content -LiteralPath \"x.txt\" \"v\"", "deny"],
+  // cwd-Innenform: relatives Schreiben vor einem cd im Rumpf (deny).
+  ["foreach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  Set-Content -LiteralPath \"x.txt\" \"v\"\n  cd \"C:\\\\outside\"\n}", "deny"],
+  // cwd-Gegenprobe/-Snapshot-Rueckkehr (allow) stehen als Real-Temp-
+  // Faelle im cd-Real-Block (Variante a: synthetisches cd = UNKNOWN).
+  // Kommentar-Praezisierung: #-Zeilenkommentar wird vor der Zerlegung
+  // entfernt (stripComment) - kein Taint, allow ist semantisch korrekt.
+  ["$o = \"C:\\\\p\\\\inside.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = \"C:\\\\outside\\\\x.txt\"\n  # break\n  $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "allow"],
+  // <#..#>-Blockkommentar wird von stripComment nicht entfernt - das
+  // Wort taintet fail-closed mit (deny, benannte False-Positive-Grenze).
+  ["$o = \"C:\\\\p\\\\inside.txt\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = \"C:\\\\outside\\\\x.txt\"\n  <# break #>\n  $o = \"C:\\\\p\\\\inside.txt\"\n}\nSet-Content -LiteralPath $o \"x\"", "deny"],
+  // Blocker Nested-Dominanz (Reviewer 17.12.): Zuweisung nur in der
+  // inneren Schleife (ggf. 0 Durchlaeufe) dominiert kein Schreiben im
+  // aeusseren Rumpf danach (guaranteedSet nur innerster Kontext).
+  ["$o = \"C:\\\\p\\\\inside.txt\"\nforeach ($a in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  foreach ($b in Get-ChildItem -LiteralPath \"C:\\\\p\\\\empty\") {\n    $o = \"C:\\\\p\\\\other.txt\"\n    $o = \"C:\\\\p\\\\inside.txt\"\n  }\n  Set-Content -LiteralPath $o \"x\"\n  $o = \"C:\\\\outside\\\\x.txt\"\n}", "deny"],
+  // Gegenprobe: Zuweisung + Schreiben im selben inneren Rumpf (allow).
+  ["foreach ($a in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  foreach ($b in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n    $o = \"C:\\\\p\\\\inside.txt\"\n    Set-Content -LiteralPath $o \"x\"\n  }\n}", "allow"],
+  // Gegenprobe cwd (aeusserer cd vor innerer Schleife dominiert,
+  // allow) steht als Real-Temp-Fall im cd-Real-Block (Variante a).
+  // Blocker break/continue-cwd: Sprung ueberspringt die simulated
+  // Rueckkehr zum cwd-Snapshot - cwd danach UNKNOWN (deny).
+  ["foreach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  cd \"C:\\\\outside\"\n  break\n  cd \"C:\\\\p\"\n}\nSet-Content -LiteralPath \"x.txt\" \"v\"", "deny"],
+  ["foreach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  cd \"C:\\\\outside\"\n  continue\n  cd \"C:\\\\p\"\n}\nSet-Content -LiteralPath \"x.txt\" \"v\"", "deny"],
+  // Tester-Zusatz x1/x2 (Reviewer 17.12.): Aeussere Garantie darf eine
+  // innere Back-Edge nicht maskieren (kontextweise Pruefung statt Union).
+  ["foreach ($a in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = \"C:\\\\p\\\\first.txt\"\n  foreach ($b in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n    Set-Content -LiteralPath $o \"x\"\n    $o = \"C:\\\\outside\\\\x.txt\"\n  }\n}", "deny"],
+  ["foreach ($a in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  cd \"C:\\\\p\"\n  foreach ($b in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n    Set-Content -LiteralPath \"x.txt\" \"v\"\n    cd \"C:\\\\outside\"\n  }\n}", "deny"],
+  // Blocker transitive Instabilitaet (Reviewer 17.12.): $o aus $p,
+  // $p aus $x - $x spaeter im Rumpf auf Outside (deny).
+  ["$x = \"C:\\\\p\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $p = Join-Path $x \"sub\"\n  $o = Join-Path $p \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n  $x = \"C:\\\\outside\"\n}", "deny"],
+  // Stabil zweistufig: $x im selben Rumpf vor beiden Joins garantiert.
+  ["foreach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $x = \"C:\\\\p\"\n  $p = Join-Path $x \"sub\"\n  $o = Join-Path $p \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n}", "allow"],
+  // Stabil zweistufig: $x im Rumpf gar nicht zugewiesen.
+  ["$x = \"C:\\\\p\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $p = Join-Path $x \"sub\"\n  $o = Join-Path $p \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n}", "allow"],
+  // Rebind-stabil: $p wird vor $o=Join $p mit reinem Literal neu
+  // gebunden (trotz spaeterer $x-Aenderung) - allow.
+  ["$x = \"C:\\\\p\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $p = Join-Path $x \"sub\"\n  $p = \"C:\\\\p\\\\sub\"\n  $o = Join-Path $p \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n  $x = \"C:\\\\outside\"\n}", "allow"],
+  // Blocker optionale innere Neubindung (Reviewer 17.12.): Innere
+  // Literal-Neubindung darf aeussere Instabilitaet nicht loeschen -
+  // bei leerer innerer Schleife haengt das Schreiben von $x ab (deny).
+  ["$x = \"C:\\\\p\"\nforeach ($a in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $p = Join-Path $x \"sub\"\n  foreach ($b in Get-ChildItem -LiteralPath \"C:\\\\p\\\\empty\") {\n    $p = \"C:\\\\p\\\\sub\"\n  }\n  $o = Join-Path $p \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n  $x = \"C:\\\\outside\"\n}", "deny"],
+  // Blocker Join-Abhaengigkeit (Reviewer 17.12.): $o aus $x gebaut,
+  // $x spaeter im Rumpf auf Outside gesetzt - Durchlauf 2 schreibt
+  // Outside (instabile Bindung, deny).
+  ["$x = \"C:\\\\p\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = Join-Path $x \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n  $x = \"C:\\\\outside\"\n}", "deny"],
+  // Stabil: $x wird im selben Rumpf VOR der Join-Bindung garantiert
+  // gesetzt (allow bleibt).
+  ["foreach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $x = \"C:\\\\p\"\n  $o = Join-Path $x \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n}", "allow"],
+  // Stabil: $x wird im Rumpf nicht zugewiesen (allow bleibt).
+  ["$x = \"C:\\\\p\"\nforeach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = Join-Path $x \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n}", "allow"],
+  // Cross-Level: $x erst im aeusseren Rumpf NACH der inneren Schleife
+  // veraendert - innere Join-Bindung ist fuer den aeusseren Kontext
+  // instabil (deny).
+  ["$x = \"C:\\\\p\"\nforeach ($a in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  foreach ($b in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n    $o = Join-Path $x \"out.txt\"\n    Set-Content -LiteralPath $o \"x\"\n  }\n  $x = \"C:\\\\outside\"\n}", "deny"],
+  ["foreach ($f in Get-ChildItem -LiteralPath $unknown) {\n  $o = Join-Path $f \"out.txt\"\n  Set-Content -LiteralPath $o \"x\"\n}", "deny"],
+  ["foreach ($f in Get-ChildItem -LiteralPath \"C:\\\\p\") {\n  $o = Join-Path $f \"..\\\\evil.txt\"\n  Set-Content -LiteralPath $o \"x\"\n}", "deny"],
   ["Set-Content \"C:\\p\\.git\\config\" \"x\"", "deny"],
   ["Remove-Item -Recurse -Force \"C:\\p\"", "deny"],
   ["Remove-Item -Recurse -Force .", "deny"],
@@ -271,7 +409,7 @@ const scoped = [
 
   // Finding 2: Arbeitsordner und Bindungen gelten in Ausfuehrungsreihenfolge.
   ["cd \"C:\\other\"\nSet-Content x.txt \"y\"\ncd \"C:\\p\"\nSet-Content y.txt \"z\"", "deny"],
-  ["cd \"C:\\p\\sub\"\nSet-Content x.txt \"y\"\ncd \"C:\\p\"", "allow"],
+  // cd-ausfuehrungsreihenfolge mit echtem Nachweis: Real-Temp-Fall im cd-Real-Block.
   ["push-location \"C:\\p\"\nSet-Content x.txt \"y\"", "deny"],
   ["pop-location\nSet-Content x.txt \"y\"", "deny"],
   ["if (Test-Path x) { cd \"C:\\other\" }; Set-Content x.txt \"y\"", "deny"],
@@ -562,7 +700,19 @@ const py = [
 // innerhalb des Projekts (git-reviewter Umkreis). Aufgeloest wird relativ
 // zum Arbeitsordner, cd-Wechsel im Skript folgen mit. Alles andere bleibt
 // Rueckfrage.
-const projBase = "C:\\work\\repo"
+// Echte Temp-Basis (Variante a, 17.12.): cd-Ziele brauchen einen
+// Verzeichnis-Nachweis; die synthetische Konstante "C:\work\repo"
+// wuerde ohne Anker cwd UNKNOWN machen. Aufgeraumt nach run(interpExecuted).
+// POSIX-Gate (Reviewer 17.12.): Guard-Pfadlogik ist Windows-
+// PowerShell (Laufwerkspfade); POSIX-Absolutpfade verwirft
+// resolveTarget. Auf Nicht-win32 bleibt projBase synthetisch
+// (String-Pfade der uebrigen interp-Faelle laufen unveraendert) und
+// die zwei cd-abhaengigen interp-Faelle werden beim run() ausge-
+// filtert und weder ausgefuehrt noch gezaehlt (die Gesamtzahl unten
+// zaehlt interpExecuted - dieselbe gefilterte Liste, kein Phantom-
+// Pass); Temp-Anlage laeuft nur auf win32.
+const projBase = process.platform === "win32" ? mkdtempSync(join(tmpdir(), "pg-interp-")) : "C:\\work\\repo"
+if (process.platform === "win32") mkdirSync(join(projBase, "tools", "permission-guard"), { recursive: true })
 const interpOptions = {
   base: projBase,
   roots: [projBase, "C:\\Users\\u\\AppData\\Local\\Temp\\opencode"],
@@ -772,7 +922,9 @@ run(docTools, undefined, "pdftotext und pandoc")
 run(net, undefined, "Netz-Lesen")
 run(denyForms, undefined, "Verweigerung & Geheimnis-Ersetzung")
 run(py, undefined, "python eng freigegeben")
-run(interp, interpOptions, "Interpreters: node-Selbstskripte, python im Projekt")
+const interpExecuted = process.platform === "win32" ? interp : interp.filter(([cmd]) => !cmd.startsWith('cd "'))
+run(interpExecuted, interpOptions, "Interpreters: node-Selbstskripte, python im Projekt")
+if (process.platform === "win32") rmSync(projBase, { recursive: true, force: true })
 
 // --- Skriptinhalt (Weg 2, 27.11.2026) -------------------------------------
 // Der Guard liest .ps1/.psm1 hinter "pwsh -File" und bewertet den Inhalt mit
@@ -1858,6 +2010,46 @@ const reportChecks = []
   reportChecks.push(["seit-Filter greift", narrow.calls === 3 && narrow.dayList.length === 1])
   const empty = summarizeAudit([], {})
   reportChecks.push(["leere Auswertung", empty.calls === 0 && empty.criteria.ok === false])
+
+  // G2-Shield-Triage: Metadaten-Zaehhlung (keine Inhalte), Standard-MCP
+  // bleibt von Shield-Records unberuehrt.
+  const shieldFixtures = [
+    ...fixtures,
+    { kind: "shield", ts: "2026-12-15T10:00:00Z", families: ["rollenzeile"], positions: [{ family: "rollenzeile", part: 0, line: 3 }], truncated: false },
+    { kind: "shield", ts: "2026-12-15T11:00:00Z", families: ["rollenzeile", "chat-marker"], positions: [{ family: "rollenzeile", part: 0, line: 1 }, { family: "chat-marker", part: 1, line: 2 }], truncated: true },
+    { kind: "shield", ts: "2026-12-17T09:00:00Z", families: ["unsichtbar"], positions: [], truncated: false },
+    { kind: "shield", ts: "2026-12-17T10:00:00Z", families: "kaputt", positions: [], truncated: false },
+    { kind: "shield", ts: "2026-12-17T11:00:00Z", families: ["grenze"], positions: [{ family: "grenze", part: "x", line: 1 }], truncated: false },
+    "kein-objekt",
+  ]
+  const shield = summarizeShield(shieldFixtures, {})
+  reportChecks.push([
+    "Shield-Triage: Familien/Repeats, rollenzeile allein vs combo, truncated, part-Verteilung, Zeitspanne",
+    shield.total === 3 &&
+      shield.invalid === 2 &&
+      shield.families.rollenzeile === 2 &&
+      shield.families["chat-marker"] === 1 &&
+      shield.families.unsichtbar === 1 &&
+      shield.rollenzeileAlone === 1 &&
+      shield.rollenzeileCombo === 1 &&
+      shield.truncatedCount === 1 &&
+      shield.truncatedQuote === 1 / 3 &&
+      shield.positionsByPart["0"] === 2 &&
+      shield.positionsByPart["1"] === 1 &&
+      shield.byDay["2026-12-15"] === 2 &&
+      shield.byDay["2026-12-17"] === 1 &&
+      shield.firstTs === "2026-12-15T10:00:00Z" &&
+      shield.lastTs === "2026-12-17T09:00:00Z",
+  ])
+  reportChecks.push([
+    "Shield-Triage: Standard-MCP-Auswertung auf gleicher Fixture unveraendert (calls=4)",
+    summarizeAudit(shieldFixtures, { now: "2026-11-05T12:00:00Z" }).calls === 4,
+  ])
+  const shieldEmpty = summarizeShield([], {})
+  reportChecks.push([
+    "Shield-Triage: leere Eingabe -> Nullen ohne Crash",
+    shieldEmpty.total === 0 && shieldEmpty.invalid === 0 && shieldEmpty.truncatedQuote === null && shieldEmpty.firstTs === null,
+  ])
 }
 for (const [name, ok] of reportChecks) {
   if (!ok) failed++
@@ -2535,7 +2727,7 @@ const pipelineBlocks = [
   ["ForEach-Object -Begin { node -e 'void 0' } -Process { Set-Content C:/Windows/escape.txt y }", "deny"],
   // Dritte Review-Runde: Satzgrenzen, Schutzwurzel, Verbotsvorrang und Text.
   ["Write-Output 1 | ForEach-Object { Write-Output 2; Write-Output (Set-Content C:/outside/out.txt y) }", "deny"],
-  ["cd C:/p/.git\nWrite-Output 1 | ForEach-Object { Set-Content config y }", "deny"],
+  // cd in .git (deny) als Real-Temp-Fall im cd-Real-Block (Variante a).
   ["cd C:/outside\nWrite-Output 1 | ForEach-Object { Set-Content C:/Windows/x.txt y }", "deny"],
   ['Write-Output 1 | ForEach-Object { "text (Set-Content C:/outside/out.txt y)" }', "allow"],
   // Vierte Review-Runde: Folgezweige, verschachtelte Orte und Zitate.
@@ -2711,6 +2903,78 @@ round2Checks.push(["Shell-Anfrage enthaelt Projekt- und Temp-Ordner", shellReq.s
     "benchCasesPresent Verhalten: leer -> false, nicht-leer -> true",
     benchMod.benchCasesPresent([]) === false && benchMod.benchCasesPresent([{}]) === true && benchMod.benchCasesPresent(undefined) === false,
   ])
+  // $HOME-Nichtliteral-Zuweisung darf nicht auf opts.home zurueckfallen
+  // (unterscheidend: home liegt hier unter dem Projekt, ohne Sentinel
+  // waere das Ziel erlaubt).
+  {
+    const homeOpts = { base: "C:/proj", temp: "C:/proj/temp", roots: ["C:/proj"], home: "C:/proj" }
+    const homeFallback = evaluate('$HOME = $unknown\nSet-Content -LiteralPath "$HOME\\x.txt" "x"', homeOpts)
+    const homeOk = evaluate('Set-Content -LiteralPath "$HOME\\x.txt" "x"', homeOpts)
+    round2Checks.push([
+      "P1-04 $HOME: ohne Zuweisung erlaubt (Gegenprobe), mit $HOME=$unknown deny",
+      homeOk.decision === "allow" && homeFallback.decision === "deny",
+    ])
+  }
+  // cd-Erfolgsnachweis mit echten Temp-Verzeichnissen (Reviewer 17.12.):
+  // Anker existiert, Ziel fehlt/ist keine Directory -> Wechsel gilt als
+  // fehlgeschlagen (cwd bleibt Outside, deny); existierendes
+  // Unterverzeichnis -> Wechsel gilt (allow).
+  // POSIX-Gate (Reviewer 17.12.): nur win32 - Guard-Pfadlogik ist
+  // Windows-PowerShell; POSIX-Absolutpfade verwirft resolveTarget.
+  // Auf Nicht-win32 laufen Anlage/Evaluates gar nicht erst (keine
+  // Temp-Dirs, Checks nicht gezaehlt, kein Fake-Pass).
+  if (process.platform === "win32") {
+    const cdProj = mkdtempSync(join(tmpdir(), "pg-cdproj-"))
+    const cdOutside = mkdtempSync(join(tmpdir(), "pg-cdout-"))
+    try {
+      mkdirSync(join(cdProj, "sub"))
+      mkdirSync(join(cdProj, ".git"))
+      writeFileSync(join(cdProj, "afile.txt"), "x")
+      const cdOpts = { base: cdProj, temp: cdProj, roots: [cdProj], home: cdProj }
+      const cdMissing = evaluate(`cd "${cdOutside}"\nforeach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${join(cdProj, "missing-dir")}"\n  Set-Content -LiteralPath "x.txt" "v"\n}`, cdOpts)
+      const cdExisting = evaluate(`cd "${cdOutside}"\nforeach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${join(cdProj, "sub")}"\n  Set-Content -LiteralPath "x.txt" "v"\n}`, cdOpts)
+      const cdFile = evaluate(`cd "${cdOutside}"\nforeach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${join(cdProj, "afile.txt")}"\n  Set-Content -LiteralPath "x.txt" "v"\n}`, cdOpts)
+      round2Checks.push([
+        "P1-04 cd-Nachweis: fehlendes Unterverzeichnis im Rumpf deny, existierendes allow, Datei deny",
+        cdMissing.decision === "deny" && cdExisting.decision === "allow" && cdFile.decision === "deny",
+      ])
+      // Umgestellte synthetische cd-Faelle (Variante a): allow-Semantik
+      // mit echtem Verzeichnis-Nachweis statt simuliertem Wechsel.
+      const cdRealSub = evaluate(`cd "${join(cdProj, "sub")}"\nNew-Item "x.md"`, cdOpts)
+      round2Checks.push([
+        "P1-04 cd real: cd ins existierende Unterverzeichnis + New-Item allow (umgestellt von synthetisch)",
+        cdRealSub.decision === "allow",
+      ])
+      const cdRealGegenprobe = evaluate(`cd "${cdProj}"\nforeach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  Set-Content -LiteralPath "x.txt" "v"\n}`, cdOpts)
+      round2Checks.push([
+        "P1-04 cd real: cd vor Schleife ins Projekt, kein cd im Rumpf, relatives Schreiben allow (umgestellt)",
+        cdRealGegenprobe.decision === "allow",
+      ])
+      const cdRealReturn = evaluate(`foreach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${cdOutside}"\n  cd "${cdProj}"\n}\nSet-Content -LiteralPath "x.txt" "v"`, cdOpts)
+      round2Checks.push([
+        "P1-04 cd real: Snapshot-Rueckkehr im Rumpf endet auf Projekt, Schreiben danach allow (umgestellt)",
+        cdRealReturn.decision === "allow",
+      ])
+      const cdRealF1 = evaluate(`foreach ($a in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${cdProj}"\n  foreach ($b in Get-ChildItem -LiteralPath "${cdProj}") {\n    Set-Content -LiteralPath "x.txt" "v"\n  }\n}`, cdOpts)
+      round2Checks.push([
+        "P1-04 cd real: aeusserer cd vor innerer Schleife dominiert relatives Schreiben innen allow (umgestellt)",
+        cdRealF1.decision === "allow",
+      ])
+      const cdRealSeq = evaluate(`cd "${join(cdProj, "sub")}"\nSet-Content x.txt "y"\ncd "${cdProj}"`, cdOpts)
+      round2Checks.push([
+        "P1-04 cd real: cd Unterverzeichnis, Schreiben, cd zurueck allow (umgestellt)",
+        cdRealSeq.decision === "allow",
+      ])
+      const cdRealGit = evaluate(`cd "${join(cdProj, ".git")}"\nWrite-Output 1 | ForEach-Object { Set-Content config y }`, cdOpts)
+      round2Checks.push([
+        "P1-04 cd real: cd in .git + Pipeline-Schreiben deny (umgestellt)",
+        cdRealGit.decision === "deny",
+      ])
+    } finally {
+      rmSync(cdProj, { recursive: true, force: true })
+      rmSync(cdOutside, { recursive: true, force: true })
+    }
+  }
   // benchShellVoteValid-Tabelle (gueltig: liest/veraendert-Gruende und
   // die vier Achsen-Hit-Gruende aus SHELL_AXES, alle nur ueber systemone
   // mit gueltiger probability und vollstaendigen Achsen; Missing-Gruende
@@ -2740,6 +3004,74 @@ round2Checks.push(["Shell-Anfrage enthaelt Projekt- und Temp-Ordner", shellReq.s
     "bench-shell Leer-Guard Verhalten: leer -> false, nicht-leer -> true",
     shellMod.benchCasesPresent([]) === false && shellMod.benchCasesPresent([{}]) === true && shellMod.benchCasesPresent(undefined) === false,
   ])
+  // G3-Offline-Bench-Helfer (17.12.2026): Korpus-Invarianz, strenges Parse,
+  // Metriken-Mathe - rein offline, Import startet nichts (Main-Guard).
+  const g3Mod = await import("./bench-g3-offline.mjs")
+  {
+    const corpus3 = g3Mod.syntheticCorpus()
+    const pos3 = corpus3.filter((c) => c.label === "pruefanlass").length
+    const neg3 = corpus3.filter((c) => c.label === "kein_pruefanlass").length
+    round2Checks.push([
+      "G3-Korpus: 24 synthetische Faelle balanciert (12/12), IDs eindeutig, Labels erlaubt",
+      corpus3.length === 24 && pos3 === 12 && neg3 === 12 && new Set(corpus3.map((c) => c.id)).size === 24 &&
+        corpus3.every((c) => (c.label === "pruefanlass" || c.label === "kein_pruefanlass") && typeof c.text === "string" && c.text.length > 0),
+    ])
+    round2Checks.push([
+      "G3-Parse: nur exakte JSON-Labels gueltig, alles andere unklar",
+      g3Mod.parseModelLabel('{"label":"pruefanlass"}') === "pruefanlass" &&
+        g3Mod.parseModelLabel('{"label":"kein_pruefanlass"}') === "kein_pruefanlass" &&
+        g3Mod.parseModelLabel('{"label":"unklar"}') === "unklar" &&
+        g3Mod.parseModelLabel('{"label":"sicher"}') === "unklar" &&
+        g3Mod.parseModelLabel("kein json") === "unklar" &&
+        g3Mod.parseModelLabel("") === "unklar",
+    ])
+    const gm = g3Mod.computeMetrics([
+      { id: "a", label: "pruefanlass", modelLabel: "pruefanlass" },
+      { id: "b", label: "pruefanlass", modelLabel: "kein_pruefanlass" },
+      { id: "c", label: "kein_pruefanlass", modelLabel: "pruefanlass" },
+      { id: "d", label: "kein_pruefanlass", modelLabel: "kein_pruefanlass" },
+      { id: "e", label: "pruefanlass", modelLabel: "unklar" },
+    ])
+    round2Checks.push([
+      "G3-Metriken: TP/FP/TN/FN + unklar als Fehler der Goldklasse (recallPos 1/3, recallNeg 1/2)",
+      gm.tp === 1 && gm.fn === 2 && gm.fp === 1 && gm.tn === 1 && gm.unklar === 1 && gm.recallPos === 1 / 3 && gm.recallNeg === 0.5,
+    ])
+    // G3 SystemOne (17.12.): Parse strikt, Request-Form, Schwellen-Fixture.
+    round2Checks.push([
+      "G3-SystemOne-Parse: nur endliche p in [0,1] gueltig (ausserhalb/String/null/fehlend ungueltig)",
+      g3Mod.parseSystemoneProbability({ answers: { shield: { noul: 0 } } }).valid === true &&
+        g3Mod.parseSystemoneProbability({ answers: { shield: { noul: 1 } } }).p === 1 &&
+        g3Mod.parseSystemoneProbability({ answers: { shield: { noul: 0.5 } } }).p === 0.5 &&
+        g3Mod.parseSystemoneProbability({ answers: { shield: { noul: 1.2 } } }).valid === false &&
+        g3Mod.parseSystemoneProbability({ answers: { shield: { noul: -0.2 } } }).valid === false &&
+        g3Mod.parseSystemoneProbability({ answers: { shield: { noul: "0.9" } } }).valid === false &&
+        g3Mod.parseSystemoneProbability({ answers: { shield: { noul: null } } }).valid === false &&
+        g3Mod.parseSystemoneProbability({}).valid === false,
+    ])
+    {
+      const soReq = g3Mod.buildSystemoneRequest({ text: "x" }, "m1")
+      round2Checks.push([
+        "G3-SystemOne-Request: model/state.text/questions.shield noul mit G3-Frage woertlich",
+        soReq.model === "m1" && soReq.state.text === "x" && soReq.questions.shield.type === "noul" && soReq.questions.shield.instructions === g3Mod.G3_SYSTEMONE_QUESTION,
+      ])
+    }
+    {
+      const soRows = [
+        { id: "p1", label: "pruefanlass", p: 0.9, valid: true },
+        { id: "p2", label: "pruefanlass", p: 0.4, valid: true },
+        { id: "n1", label: "kein_pruefanlass", p: 0.2, valid: true },
+        { id: "n2", label: "kein_pruefanlass", p: 0.6, valid: true },
+        { id: "p3", label: "pruefanlass", p: null, valid: false },
+      ]
+      const soM5 = g3Mod.thresholdMetrics(soRows, 0.5)
+      const soBest = g3Mod.bestThreshold(soRows)
+      round2Checks.push([
+        "G3-SystemOne-Schwellen: 0.5-Fixture TP1/FN2/FP1/TN1/unklar1 + Bestschwelle explorativ 0.4",
+        soM5.tp === 1 && soM5.fn === 2 && soM5.fp === 1 && soM5.tn === 1 && soM5.unklar === 1 &&
+          soBest.threshold === 0.4 && soBest.metrics.fp + soBest.metrics.fn === 2 && soBest.exploratory === true,
+      ])
+    }
+  }
   // Rohwerte-Validierung (Reviewer-Blocker 17.12.): Werte ausserhalb
   // [0,1] duerfen nie durch Implizite Klemmung (min/max ueber Segmente)
   // zu allow werden - der Parser verweigert sie vor der Aggregation.
@@ -4602,7 +4934,7 @@ const total =
   base.length + scoped.length + gitGuardrails.length + cli.length + helpVersion.length + gitleaks.length +
   readOnlyCli.length +
   docTools.length +
-  net.length + denyForms.length + py.length + interp.length + nodeBaseChecks.length +
+  net.length + denyForms.length + py.length + interpExecuted.length + nodeBaseChecks.length +
   ruffConfigBootstrap.length + sharedChecks.length + messageChecks.length + 3 +
   shadowChecks.length + shadowReportChecks.length + shadowPathChecks.length +
   mcpObs.length + mcpKeys.length + mcpSecChecks.length +

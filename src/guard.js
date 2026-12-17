@@ -1924,6 +1924,17 @@ function physicalPath(abs) {
 }
 
 const UNKNOWN = "\u0001"
+// Markierungen in der Variablenkarte (P1-04): Schleifen-Wurzel einer eng
+// beweisbaren foreach-Form (Stufe 4) und mutierte Env-Namen (Stufe 3).
+// \u0002/\u0000 koennen in echten Pfaden/Variablenamen (\w+) nicht vorkommen.
+export const LOOP_MARKER = "\u0002loop\u0002"
+const ENV_MUTATED_KEY = "\u0000env-mutated"
+
+function envMutated(vars, name) {
+  if (!vars) return false
+  const raw = vars.get(ENV_MUTATED_KEY)
+  return typeof raw === "string" && raw.split(",").includes(String(name).toLowerCase())
+}
 
 // cd-Formen (nur absolute, sicher bestimmbare Wechsel). Genutzt vom
 // Aufloesungskontext in evaluate(); scopeWrites fuehrt Wechsel sequenziell
@@ -1931,11 +1942,52 @@ const UNKNOWN = "\u0001"
 // weil der Location-Stack nicht modelliert wird.
 const CD_RE = /^(?:cd|chdir|set-location|sl|push-location)\s+(?:"([^"]+)"|'([^']+)'|(\S+))/i
 
+// Erfolgsnachweis fuer einen Verzeichniswechsel (Reviewer-Blocker;
+// Variante a): physicalPath haengt fehlende Endteile nur lexikalisch
+// an - ein cd in ein fehlendes Verzeichnis galt sonst als erfolgreich.
+// Rueckgabe: true = existierendes Verzeichnis (symlink-folgend per
+// Stat); false = nachweislich fehlgeschlagen (ENOENT bei existierendem
+// Anker unterhalb der Laufwerkswurzel, oder Ziel ist keine Directory);
+// null = nicht beweisbar (kein Anker unterhalb der Wurzel - dann in
+// den Aufrufern cwd UNKNOWN, kein simulierter Wechsel; sonstige
+// Stat-Fehler am Ziel sind ebenfalls null, nicht "fehlgeschlagen").
+// TOCTOU: Der Stat gilt zum Pruefzeitpunkt; das Ziel kann zwischen
+// Pruefung und Ausfuehrung verschwinden/entstehen (dieselbe
+// akzeptierte Klasse wie beim Skriptinhalt).
+function cdDirProof(abs) {
+  if (!abs) return null
+  let cur = String(abs)
+  let missing = false
+  while (true) {
+    let st
+    try {
+      st = statSync(cur)
+    } catch (error) {
+      if (error?.code !== "ENOENT") return null
+      const cut = cur.lastIndexOf("\\")
+      if (cut < 2) return null
+      if (cut === 2) return null
+      cur = cur.slice(0, cut)
+      missing = true
+      continue
+    }
+    if (missing) return false
+    return st.isDirectory()
+  }
+}
+
 // Loest einen Pfadtoken auf. null = nicht sicher bestimmbar (dann "ask").
-function resolveTarget(token, opts, base, vars) {
+export function resolveTarget(token, opts, base, vars) {
   let t = String(token ?? "").trim()
   t = t.replace(/^["']|["']$/g, "").trim()
   if (!t) return null
+  // Zentraler Backtick-Ausschluss (Reviewer 17.12.): Ein Backtick im
+  // aufzulösenden Token bedeutet Escape-Semantik, die wir nicht
+  // nachbauen (z. B. "`..\\evil" als Kind) - unbestimmbar, fail-closed.
+  // Legitime Pfade mit Backtick im Namen werden damit nicht aufgelöst
+  // (bewusste, dokumentierte Grenze); die Bindungsstellen (Join/Literal/
+  // Foreach) verwerfen Backtick-Werte zusaetzlich schon beim Binden.
+  if (t.includes("`")) return null
 
   if (vars && /^\$\{?(\w+)\}?$/.test(t)) {
     const name = /^\$\{?(\w+)\}?$/.exec(t)[1].toLowerCase()
@@ -1952,12 +2004,23 @@ function resolveTarget(token, opts, base, vars) {
     homedrive: null,
     homepath: null,
   }
-  t = t.replace(/\$env:(\w+)/gi, (m, name) => env[name.toLowerCase()] ?? UNKNOWN)
-  t = t.replace(/%(\w+)%/g, (m, name) => env[name.toLowerCase()] ?? UNKNOWN)
-  t = t.replace(/^\$HOME\b/i, () => opts.home ?? UNKNOWN)
+  // Stufe 3: Im Skript mutierte Env-Namen sind ungueltig (die opts-Werte
+  // beschreiben dann nicht mehr, wohin das Skript wirklich schreibt).
+  t = t.replace(/\$env:(\w+)/gi, (m, name) => (envMutated(vars, name) ? UNKNOWN : env[name.toLowerCase()] ?? UNKNOWN))
+  t = t.replace(/%(\w+)%/g, (m, name) => (envMutated(vars, name) ? UNKNOWN : env[name.toLowerCase()] ?? UNKNOWN))
+  // $HOME-Praefix: hat das Skript $HOME selbst zugewiesen (vars-Bindung),
+  // ist die opts-Home kein verlaesslicher Wert mehr -> UNKNOWN.
+  t = t.replace(/^\$HOME\b/i, () => (vars?.has("home") || envMutated(vars, "home") ? UNKNOWN : opts.home ?? UNKNOWN))
   if (t.startsWith("~")) t = `${opts.home ?? UNKNOWN}${t.slice(1)}`
 
   if (t.includes(UNKNOWN) || t.includes("$")) return null
+
+  // Schleifen-Marker (Stufe 4): Ein markierter Wert bezeichnet ein
+  // unbekanntes Kind unter der Wurzel - das tatsaechliche Kind ist
+  // statisch nicht beweisbar (Junction nach aussen, geschuetztes
+  // Kindverzeichnis). Marker-Pfade werden daher NIE zu einem konkreten
+  // Pfad substituiert: unaufloesbar (null) fuer Lesen wie Schreiben.
+  if (t.includes(LOOP_MARKER)) return null
   if (/[*?\[\]]/.test(t)) return null
 
   // Laufwerksrelative Pfade (`C:.git`) haengen vom aktuellen Ordner des
@@ -2322,29 +2385,132 @@ function deletionEscalation(statement, targets, flags = deletionFlags(statement)
   return null
 }
 
+// Join-Path-Teile statisch aufloesen (Stufe 2, P1-04): Jeder Teil muss
+// vollstaendig bekannt sein - Literal, gebundene Variable (ganzer Token)
+// oder $env:/%VAR%-Segment (wird spaeter in resolveTarget aus den
+// vertrauenswuerdigen opts-Werten ersetzt; Mutation loescht die
+// Vertrauensbasis, s. ENV_MUTATED_KEY unten). Verschachteltes
+// (Join-Path ...) wird flach aufgeschluesselt (Join ist assoziativ).
+// Alles andere (Interpolation $x/..., Backtick-Escapes, Parameter,
+// Splatting) -> null -> Bindung wird invalidiert (deny wie bisher).
+function resolveJoinPartToken(token, vars) {
+  // Splatting (@params) und Backtick-Escapes sind unaufloesbar: pwsh
+  // expandiert sie zur Laufzeit (Array-Werte bzw. Escape-Semantik) -
+  // ein Token wie "`..\\evil" wuerde sonst als harmloser Literalname
+  // durchlaufen und erst in echt zu "..\\evil" werden (Reviewer 17.12.).
+  if (token.startsWith("@") || token.includes("`")) return null
+  const wholeVar = /^\$\{?(\w+)\}?$/.exec(token)
+  if (wholeVar) {
+    const name = wholeVar[1].toLowerCase()
+    return vars.has(name) ? vars.get(name) : null
+  }
+  if (token.startsWith("-")) return null
+  if (token.includes("$")) {
+    const stripped = token.replace(/\$env:\w+/gi, "").replace(/%\w+%/g, "")
+    if (stripped.includes("$")) return null
+    return token
+  }
+  return token
+}
+
+function parseJoinParts(text, vars) {
+  let i = 0
+  const n = text.length
+  const skipWs = () => {
+    while (i < n && /\s/.test(text[i])) i++
+  }
+  function parsePrimary() {
+    skipWs()
+    if (i >= n) return null
+    const ch = text[i]
+    if (ch === "(") {
+      i++
+      skipWs()
+      if (text.slice(i, i + 9).toLowerCase() !== "join-path") return null
+      i += 9
+      if (i < n && !/\s/.test(text[i])) return null
+      return parseParts(true)
+    }
+    if (ch === '"' || ch === "'") {
+      const q = ch
+      i++
+      let s = ""
+      while (i < n && text[i] !== q) {
+        s += text[i]
+        i++
+      }
+      if (i >= n) return null
+      i++
+      return resolveJoinPartToken(s, vars) !== null ? [resolveJoinPartToken(s, vars)] : null
+    }
+    let s = ""
+    while (i < n && !/[\s)]/.test(text[i])) {
+      s += text[i]
+      i++
+    }
+    if (!s) return null
+    const resolved = resolveJoinPartToken(s, vars)
+    return resolved === null ? null : [resolved]
+  }
+  function parseParts(stopAtClose) {
+    const parts = []
+    while (true) {
+      skipWs()
+      if (i >= n) return stopAtClose ? null : parts
+      if (text[i] === ")") {
+        if (!stopAtClose) return null
+        i++
+        return parts
+      }
+      const part = parsePrimary()
+      if (part === null) return null
+      parts.push(...part)
+      if (i < n && !/[\s)]/.test(text[i])) return null
+    }
+  }
+  const parts = parseParts(false)
+  if (parts === null) return null
+  skipWs()
+  return i >= n ? parts : null
+}
+
 // Aktualisiert die Variablenbindung einer einzelnen Anweisung. Nur literale
-// Zuweisungen und Join-Path mit literalen Teilen sind verlaesslich; alles
-// andere wird aus der Karte entfernt und spaeter als unpruefbar verweigert.
+// Zuweisungen und Join-Path mit vollstaendig aufgeloesten Teilen sind
+// verlaesslich; alles andere wird aus der Karte entfernt und spaeter als
+// unpruefbar verweigert (P1-04 Stufen 2-4).
 function updateVarMap(statement, vars) {
   const text = statement.trim()
+  // Env-Mutation (Stufe 3): $env:NAME = ... oder
+  // [Environment]::SetEnvironmentVariable("NAME", ...) invalidiert die
+  // Bindung dieses Namens ab hier (resolveTarget -> UNKNOWN).
+  const envAssign = /^\$(?:env:|\{env:)(\w+)\}?\s*(?:=|\+=|-=|\*=|\/=)/i.exec(text)
+  const envSetCall = /\[(?:System\.)?Environment\]::SetEnvironmentVariable\s*\(\s*["'](\w+)["']/i.exec(text)
+  // $HOME-Zuweisung (auch nicht-literal) wie eine Env-Mutation behandeln:
+  // sonst faellt ein geloescher vars-Eintrag auf opts.home zurueck und
+  // Praefix-Pfade ($HOME\...) waeren wieder "aufloesbar" (Reviewer 17.12.).
+  const homeAssign = /^\$\{?(home)\}?\s*(?:=|\+=|-=|\*=|\/=)/i.exec(text)
+  const mutatedName = envAssign?.[1] ?? envSetCall?.[1] ?? homeAssign?.[1]
+  if (mutatedName) {
+    const prev = vars.get(ENV_MUTATED_KEY)
+    const next = new Set(prev ? prev.split(",").filter(Boolean) : [])
+    next.add(mutatedName.toLowerCase())
+    vars.set(ENV_MUTATED_KEY, [...next].join(","))
+    return true
+  }
   const literal = /^\$\{?(\w+)\}?\s*=\s*(?:"([^"]*)"|'([^']*)')\s*$/.exec(text)
   if (literal) {
-    vars.set(literal[1].toLowerCase(), literal[2] ?? literal[3] ?? "")
+    // Backtick-Escapes werden nicht nachgebaut (fail-closed, s. o.):
+    // ein gebundener Literalwert mit Backtick ist keine sichere Bindung.
+    const boundValue = literal[2] ?? literal[3] ?? ""
+    if (boundValue.includes("`")) vars.delete(literal[1].toLowerCase())
+    else vars.set(literal[1].toLowerCase(), boundValue)
     return true
   }
   const join = /^\$\{?(\w+)\}?\s*=\s*Join-Path\s+(.+)$/i.exec(text)
   if (join) {
     const key = join[1].toLowerCase()
-    const parts = []
-    for (const raw of tokenizeCli(join[2])) {
-      const token = raw.replace(/^["']|["']$/g, "")
-      if (!token || token.startsWith("-")) {
-        vars.delete(key)
-        return true
-      }
-      parts.push(token)
-    }
-    if (parts.length) vars.set(key, parts.join("\\").replace(/\\{2,}/g, "\\"))
+    const parts = parseJoinParts(join[2], vars)
+    if (parts && parts.length) vars.set(key, parts.join("\\").replace(/\\{2,}/g, "\\"))
     else vars.delete(key)
     return true
   }
@@ -2416,6 +2582,375 @@ function writeAskOnly(abs, base) {
   return null
 }
 
+// Enge, beweisbare Schleifenform (Stufe 4, P1-04): nur
+// `foreach ($x in Get-ChildItem -LiteralPath <aufloesbar>) { ... }` ohne
+// weitere Parameter (kein -Recurse, keine Pipeline, keine Wildcards im
+// Wurzel-Token). Der Wurzelwert muss ueber resolveTarget bestimmbar und
+// physisch vorhanden aufloesbar sein. Alles andere -> null (Bestands-
+// verhalten: Schleifenvariable unverfolgt, Schreiben deny/ask).
+export function parseForeachLiteralRoot(text, opts, cwd, vars) {
+  // Nur die plain Form $name (ohne {}) ist bindbar: Geschweifte Formen
+  // wuerden in splitBlock-Bestimmung und Rumpf-Klassifikation
+  // auseinanderlaufen (Reviewer-Blocker 17.12.) - sie bleiben ungebunden
+  // und der Rumpf wird normal ueber die Original-Statements bewertet.
+  const m = /^foreach\s*\(\s*\$(\w+)\s+in\s+Get-ChildItem\s+(.+?)\)/is.exec(String(text ?? "").trim())
+  if (!m) return null
+  const lm = /^-LiteralPath\s+(?:"([^"]+)"|'([^']+)'|(\S+))$/i.exec(m[2].trim())
+  if (!lm) return null
+  const rootToken = lm[1] ?? lm[2] ?? lm[3]
+  if (!rootToken || rootToken.startsWith("@") || rootToken.includes("`") || /[*?[\]]/.test(rootToken)) return null
+  const abs = resolveTarget(rootToken, opts, cwd, vars)
+  if (!abs) return null
+  const root = physicalPath(abs)
+  if (!root) return null
+  return { varName: m[1].toLowerCase(), root }
+}
+
+// Blockanfang nach dem Foreach-Kopf bestimmen (Blocker 17.12.): Nicht
+// die erste `{` im Statement (das kann eine geschweifte Variable
+// `${...}` oder ein `{` in Quotes sein), sondern die `{` nach der zum
+// `foreach (` gehoerenden schliessenden Klammer (Klammerbilanz, Quotes
+// ausgespart). Bei Unsicherheit -> null (keine Bindung, kein Splice;
+// der Rumpf wird normal klassifiziert statt uebersprungen).
+function foreachBlockBody(text) {
+  const s = String(text ?? "")
+  const openParen = s.indexOf("(")
+  if (openParen < 0) return null
+  let depth = 0
+  let quote = null
+  for (let i = openParen; i < s.length; i++) {
+    const ch = s[i]
+    if (quote) {
+      if (ch === "`" && quote === '"') { i++; continue }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue }
+    if (ch === "(") depth++
+    else if (ch === ")") {
+      depth--
+      if (depth === 0) {
+        let j = i + 1
+        while (j < s.length && /\s/.test(s[j])) j++
+        if (s[j] !== "{") return null
+        const blk = splitBlock(s.slice(j))
+        return blk ? blk.body : null
+      }
+      if (depth < 0) return null
+    }
+  }
+  return null
+}
+
+// Bindungen, die im Schleifenrumpf (neu) gesetzt wurden, nach dem Block
+// verwerfen: Bei null Durchlaeufen bleibt in PowerShell der Vorwert -
+// eine simulierte Rumpfbindung darf danach kein allow tragen. Der
+// Env-Mutations-Sentinel bleibt bestehen (ueber-streng ist sicher).
+function invalidateBodyBindings(vars, snapshot) {
+  for (const key of [...vars.keys()]) {
+    if (key === ENV_MUTATED_KEY) continue
+    if (!snapshot.has(key) || snapshot.get(key) !== vars.get(key)) vars.delete(key)
+  }
+}
+
+// Schleifenkontext-Stapel (Reviewer-Blocker 17.12.): Verschachtelte
+// Schleifen brauchen je Ebene einen eigenen Kontext
+// {varName, snapshot, markerAlive, endIndex, assignedSet, tainted}.
+// Beim Pushen werden die endIndex aller aktiven aeusseren Kontexte um
+// die Rumpf-Statements verschoben (flache Statement-Liste). Kontextende
+// in si-Reihenfolge (inneres vor aeusserem): Snapshot-Invalidierung;
+// bei tainted zusaetzlich alle im Rumpf zugewiesenen Namen loeschen.
+function popEndedLoopContexts(vars, stack, si) {
+  const popped = []
+  while (stack.length && si > stack[stack.length - 1].endIndex) {
+    const ctx = stack.pop()
+    invalidateBodyBindings(vars, ctx.snapshot)
+    if (ctx.tainted) for (const name of ctx.assignedSet) vars.delete(name)
+    vars.delete(ctx.varName)
+    popped.push(ctx)
+  }
+  return popped
+}
+
+// Neuzuweisung einer Schleifenvariablen beendet nur deren
+// Marker-Bindung (an allen Kontexten mit diesem Namen); der Stapel
+// selbst bleibt bis zum jeweiligen Blockende bestehen.
+function noteLoopVarReassignment(text, vars, stack) {
+  const m = /^\$\{?(\w+)\}?\s*(?:=|\+=|-=|\*=|\/=)/.exec(text)
+  if (!m) return
+  const name = m[1].toLowerCase()
+  for (const ctx of stack) {
+    if (ctx.varName === name && ctx.markerAlive) {
+      vars.delete(name)
+      ctx.markerAlive = false
+    }
+  }
+}
+
+// break/continue: ungelabelt betrifft es die innerste Schleife,
+// gelabelt ("break :label" / "break label") konservativ alle aktiven
+// Kontexte. Der Snapshot-Vergleich allein ist nach einem Sprung
+// unzuverlaessig (unerreichbare Ruecksetzung auf den Snapshot-Wert
+// saehe "unveraendert" aus) - tainted loescht am Blockende stattdessen
+// alle im Rumpf zugewiesenen Namen.
+// Erkennung auch innerhalb von Statements (if/try-Bloecke sind je ein
+// Statement): nach dem Entfernen von String-Literalen (stripStrings,
+// Escape-Formen konservativ - im Zweifel tainten) auf Wortgrenzen
+// suchen. Das Label muss auf derselben Zeile/demselben Segment stehen
+// (nur Leerzeichen dazwischen), sonst gilt der Treffer ungelabelt.
+// Worte nur in Strings tainten nach dem Stripping nicht; normale
+// #-Zeilenkommentare sind in evaluate() schon per stripComment
+// entfernt (kein Taint), nur ein Wort in einem <#..#>-Blockkommentar
+// (von stripComment nicht entfernt) kann fail-closed mit-tainten.
+function noteBreakContinue(text, stack) {
+  if (!stack.length) return
+  const stripped = stripStrings(text)
+  let found = false
+  let labeled = false
+  for (const m of stripped.matchAll(/\b(?:break|continue)\b[ \t]*(:)?[ \t]*([A-Za-z_]\w*)?/gi)) {
+    found = true
+    if (m[1] || m[2]) labeled = true
+  }
+  if (!found) return
+  if (labeled) for (const ctx of stack) ctx.tainted = true
+  else stack[stack.length - 1].tainted = true
+}
+
+// Zuweisungsziel eines Statements mit derselben Erkennung wie
+// updateVarMap (Env/Home-Mutation, Literal, Join-Path, dazu die
+// generische Zuweisung, deren Bindung updateVarMap loescht). Env-
+// Namen als "env:name", $HOME als "home", plain Namen klein.
+function assignmentTargetName(statement) {
+  const text = String(statement ?? "").trim()
+  const envAssign = /^\$(?:env:|\{env:)(\w+)\}?\s*(?:=|\+=|-=|\*=|\/=)/i.exec(text)
+  if (envAssign) return `env:${envAssign[1].toLowerCase()}`
+  const envSetCall = /\[(?:System\.)?Environment\]::SetEnvironmentVariable\s*\(\s*["'](\w+)["']/i.exec(text)
+  if (envSetCall) return `env:${envSetCall[1].toLowerCase()}`
+  if (/^\$\{?(home)\}?\s*(?:=|\+=|-=|\*=|\/=)/i.test(text)) return "home"
+  const literal = /^\$\{?(\w+)\}?\s*=\s*(?:"[^"]*"|'[^']*')\s*$/.exec(text)
+  if (literal) return literal[1].toLowerCase()
+  const join = /^\$\{?(\w+)\}?\s*=\s*Join-Path\b/i.exec(text)
+  if (join) return join[1].toLowerCase()
+  const assignment = /^\$\{?(\w+)\}?\s*(?:=|\+=|-=|\*=|\/=)/.exec(text)
+  if (assignment) return assignment[1].toLowerCase()
+  return null
+}
+
+// Variablenreferenzen der rechten Seite einer bindenden Zuweisung
+// (Literal/Join-Path, wie updateVarMap sie in vars eintraegt).
+// Join-Path: alle $name/$env:/%VAR%-Referenzen der RHS. Literal: nur
+// Env-Referenzen (plain $name im Literal ist Interpolation, die
+// resolveTarget unaufloesbar macht). Rein literal gebundene Werte
+// ohne Env-Referenz haben keine Referenzen.
+function bindingReferences(statement) {
+  const text = String(statement ?? "").trim()
+  const refs = new Set()
+  const join = /^\$\{?(\w+)\}?\s*=\s*Join-Path\s+(.+)$/i.exec(text)
+  if (join) {
+    const rhs = join[2]
+    for (const m of rhs.matchAll(/\$env:(\w+)/gi)) refs.add(`env:${m[1].toLowerCase()}`)
+    for (const m of rhs.matchAll(/%(\w+)%/g)) refs.add(`env:${m[1].toLowerCase()}`)
+    for (const m of rhs.matchAll(/\$\{?(\w+)\}?/g)) {
+      const name = m[1].toLowerCase()
+      if (name !== "env") refs.add(name)
+    }
+    return { name: join[1].toLowerCase(), refs }
+  }
+  const literal = /^\$\{?(\w+)\}?\s*=\s*(?:"([^"]*)"|'([^']*)')\s*$/.exec(text)
+  if (literal) {
+    const value = literal[2] ?? literal[3] ?? ""
+    for (const m of value.matchAll(/\$env:(\w+)/gi)) refs.add(`env:${m[1].toLowerCase()}`)
+    for (const m of value.matchAll(/%(\w+)%/g)) refs.add(`env:${m[1].toLowerCase()}`)
+    return { name: literal[1].toLowerCase(), refs }
+  }
+  return null
+}
+
+// Statische Fakten eines Rumpfs (Reviewer-Blocker 17.12.): alle
+// Zuweisungsziele (bodyAssigned, inkl. verschachtelter Ruempfe - deren
+// Zuweisungen wirken ueber die Back-Edge auch im aeusseren Rumpf) und
+// ob irgendwo ein cd/Set-Location/Push-Location steht (bodyHasCd;
+// nach Quote-Stripping auch in if/try-Statements). cd in
+// nicht-gesplicten Bloecken bleibt wie bisher unabgedeckt.
+function collectLoopBodyFacts(stmts) {
+  const assigned = new Set()
+  let hasCd = false
+  const visit = (list) => {
+    for (const s of list) {
+      const t = String(s ?? "").trim()
+      if (!t) continue
+      const name = assignmentTargetName(t)
+      if (name) assigned.add(name)
+      if (!hasCd && /(?:^|[;{}\r\n])[ \t]*(?:cd|chdir|set-location|sl|push-location|pop-location)\s+/im.test(stripStrings(t))) hasCd = true
+      if (/^foreach\b/i.test(t)) {
+        const body = foreachBlockBody(t)
+        if (body !== null) visit(splitStatements(body))
+      }
+    }
+  }
+  visit(stmts ?? [])
+  return { assigned, hasCd }
+}
+
+// Abhaengigkeiten eines Schreibziel-Tokens, in den Formen, die
+// resolveTarget heute aufloest: direkte $name (auch ${name}), $env:/
+// %VAR% (als "env:name") und $HOME - jeweils im Token selbst und,
+// bei einem Whole-Var-Token, in dessen gebundenem Wert (eine Stufe,
+// wie resolveTarget substituiert). Interpolation mit weiteren
+// $name loest resolveTarget ohnehin auf null auf; sie hier
+// mitzuerfassen ist nur konservativer.
+function targetDependencies(token, vars) {
+  const deps = new Set()
+  const collect = (value) => {
+    const s = String(value ?? "")
+    for (const m of s.matchAll(/\$env:(\w+)/gi)) deps.add(`env:${m[1].toLowerCase()}`)
+    for (const m of s.matchAll(/%(\w+)%/g)) deps.add(`env:${m[1].toLowerCase()}`)
+    for (const m of s.matchAll(/\$\{?(\w+)\}?/g)) {
+      const name = m[1].toLowerCase()
+      if (name !== "env") deps.add(name)
+    }
+  }
+  const t = String(token ?? "").trim().replace(/^["']|["']$/g, "").trim()
+  collect(t)
+  const whole = /^\$\{?(\w+)\}?$/.exec(t)
+  if (whole && vars?.has(whole[1].toLowerCase())) collect(vars.get(whole[1].toLowerCase()))
+  return deps
+}
+
+// Back-Edge-Sperre (Reviewer-Blocker 17.12.): Ein Schreibziel, das von
+// einer im Rumpf (spaeter) zugewiesenen Variablen abhaengt, die in
+// diesem Scan-Durchlauf vor der Schreibstelle noch nicht garantiert
+// zugewiesen wurde, ist fuer Durchlauf >= 2 unaufloesbar - der
+// aktuelle Wert stammt aus dem Vor-Durchlauf/Startwert.
+// Kontextweise Pruefung statt globaler Union (Tester-Zusatz x1/x2):
+// Eine globale Vereinigung aller guaranteedSet/cdSeen maskierte
+// Back-Edges der inneren Ebene, weil eine aeussere Garantie (vor der
+// inneren Schleife) die spaetere innere Zuweisung/cd deckte. Geprueft
+// wird je aktivem Kontext einzeln: Kontext C blockt, wenn ein
+// abhaengiger Name in C.bodyAssigned steht, aber nicht in der
+// Suffix-Garantie von C (C.guaranteedSet plus die der aktuell
+// aktiven inneren Kontexte) - der innerste Kontext haengt nur an
+// seiner eigenen Menge, aeussere Garantien koennen ihn nicht
+// maskieren; umgekehrt dominiert eine innere Zuweisung das
+// Schreiben innerhalb der inneren Schleife (d3), aber nach deren Pop
+// faellt sie fuer den aeusseren Kontext aus der Suffix-Menge.
+// Analog cwd je Kontext (bodyHasCd && !Suffix-cdSeen). Rueckgabe:
+// abhaengiger Name / "cwd" / null.
+function loopWriteBlocker(targets, vars, stack, opts, cwd) {
+  if (!stack.length || !targets?.length) return null
+  const suffixGuaranteed = new Array(stack.length)
+  const suffixCdSeen = new Array(stack.length)
+  let acc = new Set()
+  let accCd = false
+  for (let i = stack.length - 1; i >= 0; i--) {
+    acc = new Set([...acc, ...(stack[i].guaranteedSet ?? [])])
+    if (stack[i].cdSeen) accCd = true
+    suffixGuaranteed[i] = acc
+    suffixCdSeen[i] = accCd
+  }
+  for (const target of targets) {
+    const deps = targetDependencies(target, vars)
+    const cwdDependent = cwd != null
+      && resolveTarget(target, opts, cwd, vars) !== null
+      && resolveTarget(target, opts, null, vars) === null
+    for (let i = 0; i < stack.length; i++) {
+      const ctx = stack[i]
+      for (const dep of deps) {
+        // Instabile Bindung (Join/Literal aus veraenderlicher Referenz)
+        // blockt unabhaengig von ihrer Garantie als Zuweisung selbst.
+        // Dokumentierte False-Positive-Grenze: Ein Schreiben im selben
+        // inneren Rumpf nach stabiler innerer Neubindung einer
+        // aeusserlich instabilen Variablen wird dadurch fail-closed
+        // deny statt allow (kein Allow-Leck; inner-d3 ohne aeussere
+        // Instabilitaet bleibt unberuehrt).
+        if (ctx.unstableSet?.has(dep)) return dep
+        if (ctx.bodyAssigned?.has(dep) && !suffixGuaranteed[i].has(dep)) return dep
+      }
+      if (cwdDependent && ctx.bodyHasCd && !suffixCdSeen[i]) return "cwd"
+    }
+  }
+  return null
+}
+
+// Nach updateVarMap: geaenderte/neue/geloeschte Namen in die
+// assignedSet aller aktiven Kontexte aufnehmen (Verschachtelung,
+// fuer Taint-Invalidierung am Blockende). Zusaetzlich guaranteedSet
+// NUR des innersten (obersten) Kontexts: Eine Zuweisung auf dieser
+// Ebene wird ausgefuehrt, wenn der Durchlauf dieser Schleife an der
+// aktuellen Scan-Position angekommen ist - sie dominiert Schreiben
+// in diesem Rumpf, aber (nach dem Pop des inneren Kontexts) keine
+// Schreiben im aeusseren Rumpf. Der Env-Sentinel wird nie aufgenommen.
+// Zusaetzlich unstableSet je Kontext (Blocker 17.12.): Eine Bindung,
+// deren RHS eine Variable referenziert, die in ctx.bodyAssigned steht
+// und zum Zuweisungszeitpunkt nicht in der Suffix-Garantie von ctx
+// war, gilt fuer ctx als instabil - ihr Wert haengt von einer im
+// Rumpf veraenderlichen Bindung ab (Join-RHS; beim Binden wird der
+// aktuelle Wert eingesetzt, die Herkunft sonst verloren). Erneute
+// Bindung derselben Variablen ersetzt den Zustand (loeschen, dann
+// ggf. neu markieren). Ein reines Literal ohne Env-Referenz ist
+// immer stabil; eine vor der Schleife gebundene Variable wird im
+// Rumpf nicht neu ausgewertet und bleibt stabil.
+function recordLoopAssignments(before, vars, stack, statement) {
+  if (!before || !stack.length) return
+  const suffixGuaranteed = new Array(stack.length)
+  let acc = new Set()
+  for (let i = stack.length - 1; i >= 0; i--) {
+    acc = new Set([...acc, ...(stack[i].guaranteedSet ?? [])])
+    suffixGuaranteed[i] = acc
+  }
+  const info = statement ? bindingReferences(statement) : null
+  const names = new Set([...before.keys(), ...vars.keys()])
+  for (const name of names) {
+    if (name === ENV_MUTATED_KEY) continue
+    if (!before.has(name) || !vars.has(name) || before.get(name) !== vars.get(name)) {
+      for (const ctx of stack) ctx.assignedSet.add(name)
+      // Instabilitaet ersetzt nur an der Stackspitze (Reviewer-Blocker
+      // 17.12.): Eine optionale innere Neubindung (innere Schleife ggf.
+      // 0 Durchlaeufe) darf die Markierung aeusserer Kontexte nicht
+      // loeschen - fuer sie haengt der Wert weiter vom Vorzustand ab.
+      stack[stack.length - 1].unstableSet?.delete(name)
+      stack[stack.length - 1].guaranteedSet?.add(name)
+      if (info && info.name === name && info.refs.size) {
+        for (let i = 0; i < stack.length; i++) {
+          const ctx = stack[i]
+          // Transitiv (Reviewer-Blocker 17.12.): Eine Referenz, die zum
+          // Zuweisungszeitpunkt in ctx.unstableSet steht, macht auch die
+          // neue Bindung instabil - unabhaengig von ihrer Garantie.
+          // Selbstreferenz haengt vom Vor-Durchlauf-Wert ab. (Das
+          // Loeschen des Zielnamens aus unstableSet oben ersetzt den
+          // Zustand bei Neubindung; stabile Neubindungen loeschen
+          // die Instabilitaet damit wieder.)
+          const unstable = [...info.refs].some((ref) =>
+            (ref === name && ctx.bodyAssigned?.has(ref))
+            || ctx.unstableSet?.has(ref)
+            || (ctx.bodyAssigned?.has(ref) && !suffixGuaranteed[i].has(ref)))
+          if (unstable) ctx.unstableSet?.add(name)
+        }
+      }
+    }
+  }
+  // Neubindung mit unveraendertem Wert (der Diff oben sieht keinen
+  // Wechsel): Zustand trotzdem ersetzen - eine stabile Literal-
+  // Neubindung loescht die Instabilitaet, eine instabile Join-
+  // Bindung setzt sie neu (gleiche Markierungsregel wie oben).
+  if (info) {
+    for (const ctx of stack) ctx.assignedSet.add(info.name)
+    // Wie oben: Loeschen aus unstableSet nur an der Stackspitze.
+    stack[stack.length - 1].unstableSet?.delete(info.name)
+    stack[stack.length - 1].guaranteedSet?.add(info.name)
+    if (info.refs.size) {
+      for (let i = 0; i < stack.length; i++) {
+        const ctx = stack[i]
+        const unstable = [...info.refs].some((ref) =>
+          (ref === info.name && ctx.bodyAssigned?.has(ref))
+          || ctx.unstableSet?.has(ref)
+          || (ctx.bodyAssigned?.has(ref) && !suffixGuaranteed[i].has(ref)))
+        if (unstable) ctx.unstableSet?.add(info.name)
+      }
+    }
+  }
+}
+
 function scopeWrites(statements, options) {
   const opts = options ?? {}
   const emptyVars = new Map()
@@ -2439,10 +2974,24 @@ function scopeWrites(statements, options) {
   let cwd = base
   const vars = new Map()
   let braceDepth = 0
+  const loopStack = []
 
-  for (const statement of statements) {
+  for (let si = 0; si < statements.length; si++) {
+    const statement = statements[si]
     const text = statement.trim()
     if (!text) continue
+    const poppedLoops = popEndedLoopContexts(vars, loopStack, si)
+    // cwd am Blockende (Blocker 17.12.): Weicht der aktuelle cwd vom
+    // Snapshot beim Betreten ab (oder wurde er genullt), ist er nach
+    // der Schleife unbestimmbar (0 Durchlaeufe = Snapshot, >=1 = was
+    // der Rumpf zuletzt setzte) - UNKNOWN (null), kein Snapshot-
+    // Restore. Rueckkehr zum Snapshot-Wert behaelt den Wert (beide
+    // Faelle laufen dann auf denselben cwd hinaus) - ausser der
+    // Kontext ist tainted (break/continue): eine unerreichbare
+    // Rueckkehr zum Snapshot darf die Gleichheit nicht vortaeuschen,
+    // dann gilt UNKNOWN unabhaengig vom simulierten Endwert.
+    for (const ctx of poppedLoops) if (ctx.tainted || cwd !== ctx.cwdSnapshot) cwd = null
+    noteBreakContinue(text, loopStack)
 
     if (LOCATION_STACK_RE.test(text)) {
       return { ok: false, reason: `unpruefbar: Location-Stack: ${text.slice(0, 60)}` }
@@ -2452,11 +3001,66 @@ function scopeWrites(statements, options) {
     const open = (masked.match(/{/g) ?? []).length
     const close = (masked.match(/}/g) ?? []).length
     const control = CONTROL_STATEMENT_RE.test(text)
+    // Enge Schleifenform (Stufe 4): Der Block ist ein einziges Statement;
+    // sein Rumpf wird als eigene Anweisungen mit Wurzel-Marker-Bindung
+    // in die Schleife eingeschoben (Splice) und danach geprueft wie
+    // normale Anweisungen. Neuzuweisung der Schleifenvariablen oder das
+    // Blockende beendet die Bindung.
+    // Neuzuweisung beendet nur die Marker-Bindung der Schleifenvariablen,
+    // nicht den Schleifenkontext: Der Pre-Loop-Snapshot muss bis zum
+    // echten Blockende leben, damit auch danach im Rumpf gesetzte
+    // Bindungen dort invalidiert werden (Restblocker 17.12.).
+    noteLoopVarReassignment(text, vars, loopStack)
+    const loopHead = parseForeachLiteralRoot(text, opts, cwd, vars)
+    if (loopHead) {
+      const body = foreachBlockBody(text)
+      if (body === null) return { ok: false, reason: `unpruefbar: Kontrollfluss mit Zustandsaenderung: ${text.slice(0, 60)}` }
+      const bodyStmts = splitStatements(body)
+      const snapshot = new Map(vars)
+      vars.set(loopHead.varName, loopHead.root + LOOP_MARKER)
+      // Indexverschiebung: aeussere Kontexte um die Rumpf-Statements
+      // verschieben (gilt auch bei alreadySpliced - evaluate hat die
+      // inneren Rumpf-Statements dann schon in der flachen Liste).
+      for (const ctx of loopStack) ctx.endIndex += bodyStmts.length
+      const facts = collectLoopBodyFacts(bodyStmts)
+      loopStack.push({ ...loopHead, snapshot, markerAlive: true, endIndex: si + bodyStmts.length, assignedSet: new Set(), guaranteedSet: new Set(), unstableSet: new Set(), tainted: false, bodyAssigned: facts.assigned, bodyHasCd: facts.hasCd, cdSeen: false, cwdSnapshot: cwd })
+      // evaluate() hat den Rumpf bereits eingeschoben (gleiche Zerlegung):
+      // dann nicht erneut splicen, sonst laufen Duplikate nach dem
+      // Loop-Ende mit geloeschter Bindung in die Ablehnung.
+      const alreadySpliced = bodyStmts.length > 0 && statements[si + 1] === bodyStmts[0]
+      if (!alreadySpliced) statements.splice(si + 1, 0, ...bodyStmts)
+      braceDepth = Math.max(0, braceDepth + open - close)
+      continue
+    }
+    // Braced-Kopf (${name}) in scopeWrites symmetrisch zu evaluate
+    // (Tester-Restbefund x1): Kontext ohne Marker-Bindung pushen und
+    // aeussere endIndex um die Rumpf-Statements verschieben - evaluate
+    // hat den Rumpf schon eingeschoben (alreadySpliced), scopeWrites
+    // muss diese Statements sonst in seiner endIndex-Rechnung verlieren
+    // und den aeusseren Kontext zu frueh poppen (gemischte Schachtelung
+    // plain aussen / braced innen leckte Bindungen).
+    const bracedHead = /^foreach\s*\(\s*\$\{(\w+)\}\s+in\s+Get-ChildItem\s+-LiteralPath\b/i.exec(text)
+    if (bracedHead) {
+      const body = foreachBlockBody(text)
+      if (body === null) return { ok: false, reason: `unpruefbar: Kontrollfluss mit Zustandsaenderung: ${text.slice(0, 60)}` }
+      const bodyStmts = splitStatements(body)
+      const snapshot = new Map(vars)
+      vars.delete(bracedHead[1].toLowerCase())
+      for (const ctx of loopStack) ctx.endIndex += bodyStmts.length
+      const facts = collectLoopBodyFacts(bodyStmts)
+      loopStack.push({ varName: bracedHead[1].toLowerCase(), snapshot, markerAlive: false, endIndex: si + bodyStmts.length, assignedSet: new Set(), guaranteedSet: new Set(), unstableSet: new Set(), tainted: false, bodyAssigned: facts.assigned, bodyHasCd: facts.hasCd, cdSeen: false, cwdSnapshot: cwd })
+      const alreadySpliced = bodyStmts.length > 0 && statements[si + 1] === bodyStmts[0]
+      if (!alreadySpliced) statements.splice(si + 1, 0, ...bodyStmts)
+      braceDepth = Math.max(0, braceDepth + open - close)
+      continue
+    }
     if ((braceDepth > 0 || open > 0 || control) && hasStateChange(text)) {
       return { ok: false, reason: `unpruefbar: Kontrollfluss mit Zustandsaenderung: ${text.slice(0, 60)}` }
     }
 
+    const beforeAssign = loopStack.length ? new Map(vars) : null
     if (updateVarMap(text, vars)) {
+      recordLoopAssignments(beforeAssign, vars, loopStack, text)
       braceDepth = Math.max(0, braceDepth + open - close)
       continue
     }
@@ -2465,8 +3069,23 @@ function scopeWrites(statements, options) {
     if (cd) {
       const next = resolveTarget(cd[1] ?? cd[2] ?? cd[3], opts, cwd, vars)
       if (!next) return { ok: false, reason: `unpruefbar: Arbeitsordner unklar: ${cd[1] ?? cd[2] ?? cd[3]}` }
-      cwd = physicalPath(next)
-      if (!cwd) return { ok: false, reason: "unpruefbar: Arbeitsordner unklar" }
+      const physNext = physicalPath(next)
+      if (!physNext) return { ok: false, reason: "unpruefbar: Arbeitsordner unklar" }
+      // Erfolgsnachweis (Variante a): nur true setzt cwd + cdSeen.
+      // false = fehlgeschlagen (cwd unveraendert, Laufzeit-Semantik);
+      // null = ohne Nachweis UNKNOWN (cwd = null, kein cdSeen).
+      const cdProof = cdDirProof(physNext)
+      if (cdProof === false) {
+        braceDepth = Math.max(0, braceDepth + open - close)
+        continue
+      }
+      if (cdProof === null) {
+        cwd = null
+        braceDepth = Math.max(0, braceDepth + open - close)
+        continue
+      }
+      cwd = physNext
+      if (loopStack.length) loopStack[loopStack.length - 1].cdSeen = true
       braceDepth = Math.max(0, braceDepth + open - close)
       continue
     }
@@ -2482,6 +3101,14 @@ function scopeWrites(statements, options) {
     const targets = extractTargets(command, vars)
     if (!targets || !targets.length) {
       return { ok: false, reason: `unpruefbar: Ziel unklar: ${text.slice(0, 60)}` }
+    }
+
+    // Back-Edge-Sperre (Blocker 17.12.): Ziel haengt von einer im
+    // Rumpf spaeter gesetzten Bindung (oder einem spaeteren cd) ab -
+    // fuer Durchlauf >= 2 unaufloesbar, unabhaengig vom Scan-Wert.
+    const loopBlocker = loopWriteBlocker(targets, vars, loopStack, opts, cwd)
+    if (loopBlocker) {
+      return { ok: false, reason: `unpruefbar: Schreibziel haengt von spaeterer Rumpf-Aenderung ab (${loopBlocker === "cwd" ? "cwd" : "Variable"})` }
     }
 
     const resolved = []
@@ -3681,32 +4308,105 @@ export function evaluate(script, options = {}) {
   let cwd = resolveTarget(options.base, options, null, vars)
   const ctx = { opts: options, vars, cwd, varUnclear: false, dangerParam: false }
   let braceDepth = 0
+  const evalLoopStack = []
 
   const kinds = new Set()
   const unknowns = []
-  for (const st of statements) {
+  for (let si = 0; si < statements.length; si++) {
+    const st = statements[si]
     const text = st.trim()
     if (text) {
+      const poppedEvalLoops = popEndedLoopContexts(vars, evalLoopStack, si)
+      for (const ctx of poppedEvalLoops) if (ctx.tainted || cwd !== ctx.cwdSnapshot) cwd = null
+      noteBreakContinue(text, evalLoopStack)
       const masked = stripStrings(text).replace(/\$\{[^}]*\}/g, "$VAR$")
       const open = (masked.match(/{/g) ?? []).length
       const close = (masked.match(/}/g) ?? []).length
       // Die Schleifenvariable einer foreach-Zuweisung ist ebenfalls eine
       // nicht nachverfolgte Haltung: ihr Wert ist der aktuelle
       // Durchlaufswert und darf eine fruehere Bindung nicht ueberschreiben.
+      // Enge Ausnahme (Stufe 4, wie in scopeWrites): beweisbare
+      // LiteralRoot-Form bindet die Variable als Wurzel-Marker; der Block
+      // wird als eigene Folge-Anweisungen eingeschoben und normal
+      // klassifiziert (der Kopf selbst wird nicht klassifiziert).
+      // Wie in scopeWrites: Neuzuweisung beendet nur die Marker-Bindung,
+      // der Snapshot-Kontext bleibt bis zum echten Blockende bestehen
+      // (Invalidierung dort, genau einmal).
+      noteLoopVarReassignment(text, vars, evalLoopStack)
+      const loopHeadEval = parseForeachLiteralRoot(text, options, cwd, vars)
       const loop = /foreach\s*\(\s*(\$\{?\w+\}?)\s+in\b/i.exec(text)
-      if (loop) vars.delete(loop[1].replace(/[$\{\}]/g, "").toLowerCase())
+      if (loopHeadEval) {
+        const body = foreachBlockBody(text)
+        if (body !== null) {
+          const bodyStmts = splitStatements(body)
+          const snapshot = new Map(vars)
+          vars.set(loopHeadEval.varName, loopHeadEval.root + LOOP_MARKER)
+          for (const ctx of evalLoopStack) ctx.endIndex += bodyStmts.length
+          const facts = collectLoopBodyFacts(bodyStmts)
+          evalLoopStack.push({ ...loopHeadEval, snapshot, markerAlive: true, endIndex: si + bodyStmts.length, assignedSet: new Set(), guaranteedSet: new Set(), unstableSet: new Set(), tainted: false, bodyAssigned: facts.assigned, bodyHasCd: facts.hasCd, cdSeen: false, cwdSnapshot: cwd })
+          statements.splice(si + 1, 0, ...bodyStmts)
+          braceDepth = Math.max(0, braceDepth + open - close)
+          continue
+        }
+        vars.delete(loopHeadEval.varName)
+      } else if (loop) {
+        // Geschweifte Schleifenvariable (Blocker 1b): keine Bindung, aber
+        // den Rumpf trotzdem als eigene Anweisungen einschieben und normal
+        // klassifizieren - sonst faellt der ganze Block auf "unknown"/ask
+        // (Modellweg), statt dass ein Aussen-Schreiben im Rumpf deny wird.
+        // Snapshot wie beim bindbaren Fall: Body-Bindungen verfallen danach.
+        const braced = /^foreach\s*\(\s*\$\{(\w+)\}\s+in\s+Get-ChildItem\s+-LiteralPath\b/i.exec(text)
+        const bracedBody = braced ? foreachBlockBody(text) : null
+        if (braced && bracedBody !== null) {
+          const bodyStmts = splitStatements(bracedBody)
+          const snapshot = new Map(vars)
+          const bracedName = braced[1].toLowerCase()
+          vars.delete(bracedName)
+          for (const ctx of evalLoopStack) ctx.endIndex += bodyStmts.length
+          const facts = collectLoopBodyFacts(bodyStmts)
+          evalLoopStack.push({ varName: bracedName, snapshot, markerAlive: false, endIndex: si + bodyStmts.length, assignedSet: new Set(), guaranteedSet: new Set(), unstableSet: new Set(), tainted: false, bodyAssigned: facts.assigned, bodyHasCd: facts.hasCd, cdSeen: false, cwdSnapshot: cwd })
+          statements.splice(si + 1, 0, ...bodyStmts)
+          braceDepth = Math.max(0, braceDepth + open - close)
+          continue
+        }
+        vars.delete(loop[1].replace(/[$\{\}]/g, "").toLowerCase())
+        // Kontext-Stapel bleibt unveraendert (Schachtelung: ein nicht
+        // bindbarer Kopf beendet keine aeusseren Kontexte).
+      }
       if ((braceDepth > 0 || open > 0 || CONTROL_STATEMENT_RE.test(text)) && hasStateChange(text)) {
         for (const match of text.matchAll(/(\$\{?\w+\}?)\s*(?:=|\+=|-=|\*=|\/=)/g)) vars.delete(match[1].replace(/[$\{\}]/g, "").toLowerCase())
       }
       braceDepth = Math.max(0, braceDepth + open - close)
     }
+    const beforeAssign = evalLoopStack.length ? new Map(vars) : null
     updateVarMap(st, vars)
+    recordLoopAssignments(beforeAssign, vars, evalLoopStack, st)
     ctx.cwd = cwd
     const kind = classifyStatement(st, ctx)
     kinds.add(kind)
+    // Back-Edge-Sperre gespiegelt (scopeWrites ist fuer filewrite
+    // autoritativ; localwrite umgeht sie, daher hier mitpruefen).
+    if ((kind === "filewrite" || kind === "localwrite") && evalLoopStack.length) {
+      const evalTargets = extractTargets(stripAssignment(st.trim()), vars)
+      if (evalTargets?.length && loopWriteBlocker(evalTargets, vars, evalLoopStack, options, cwd)) {
+        ctx.scriptDeny = "unpruefbar: Schreibziel haengt von spaeterer Rumpf-Aenderung ab"
+        kinds.add("deny")
+      }
+    }
     if (kind === "unknown" || kind === "write") unknowns.push(st.slice(0, 80))
     const m = CD_RE.exec(st.trim())
-    if (m) cwd = resolveTarget(m[1] ?? m[2] ?? m[3], options, cwd, vars)
+    if (m) {
+      const nextCd = resolveTarget(m[1] ?? m[2] ?? m[3], options, cwd, vars)
+      if (!nextCd) cwd = null
+      else {
+        const cdProof = cdDirProof(nextCd)
+        if (cdProof === true) {
+          cwd = nextCd
+          if (evalLoopStack.length) evalLoopStack[evalLoopStack.length - 1].cdSeen = true
+        } else if (cdProof === null) cwd = null
+        // Nachweis false: cwd unveraendert, kein cdSeen.
+      }
+    }
   }
 
   // Nutzerentscheid 3 (22.10.2026, Abend): Aufrufe ueber & oder . verweigern

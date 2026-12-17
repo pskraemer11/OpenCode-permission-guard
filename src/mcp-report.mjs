@@ -10,6 +10,7 @@
 //   node src/mcp-report.mjs --days 7        # letzte 7 Tage
 //   node src/mcp-report.mjs --since 2026-11-01
 //   node src/mcp-report.mjs --json
+//   node src/mcp-report.mjs --shield      # G2-Triage: nur Shield-Metadaten
 //
 // Es werden nur Feldnamen, Zaehler und Hashes gelesen - der Audit enthaelt
 // keine Argumentwerte.
@@ -141,6 +142,91 @@ export function summarizeAudit(records, options = {}) {
   return summary
 }
 
+// --- G2-Shield-Triage (17.12.2026): reine Metadaten-Zaehhlung -------
+//
+// Shield-Datensaetze (kind:"shield" aus index.js) enthalten per Design
+// keine Inhalte: nur Familienliste, <=3 Positionen {family,part,line},
+// truncated. Diese Auswertung zaehlt ausschliesslich Metadaten - keine
+// Texte, Pfade, IDs oder Hashes in der Ausgabe. Starke Familien =
+// SHIELD_VISIBLE in index.js (hier gespiegelt, damit der Report kein
+// Plugin-Modul importieren muss); "rollenzeile" ist die einzige
+// log-only-Familie (SHIELD_LOG_ONLY).
+const SHIELD_STRONG_FAMILIES = new Set(["chat-marker", "inst-marker", "werkzeug-rahmen", "grenze", "unsichtbar"])
+
+function shieldRecordValid(record) {
+  if (!Array.isArray(record.families) || record.families.length === 0 || !record.families.every((f) => typeof f === "string" && f.length > 0)) return false
+  if (!Array.isArray(record.positions)) return false
+  for (const pos of record.positions) {
+    if (!pos || typeof pos !== "object" || typeof pos.family !== "string" || !Number.isFinite(pos.part) || !Number.isFinite(pos.line)) return false
+  }
+  if (typeof record.truncated !== "boolean") return false
+  if (typeof record.ts !== "string" || !record.ts) return false
+  return true
+}
+
+export function summarizeShield(records, options = {}) {
+  const now = options.now ? new Date(options.now) : new Date()
+  let since = options.since ?? ""
+  if (!since && options.days) {
+    const start = new Date(now.getTime() - options.days * 86400000)
+    since = start.toISOString().slice(0, 10)
+  }
+  const summary = {
+    since,
+    total: 0,
+    invalid: 0,
+    byDay: {},
+    families: {},
+    rollenzeileAlone: 0,
+    rollenzeileCombo: 0,
+    truncatedCount: 0,
+    truncatedQuote: null,
+    positionsByPart: {},
+    firstTs: null,
+    lastTs: null,
+    days: [],
+  }
+  for (const record of records) {
+    if (!record || typeof record !== "object" || record.kind !== "shield") continue
+    if (since && day(record.ts) < since) continue
+    if (!shieldRecordValid(record)) {
+      summary.invalid++
+      continue
+    }
+    summary.total++
+    bump(summary.byDay, day(record.ts))
+    const families = [...new Set(record.families)]
+    for (const family of families) bump(summary.families, family)
+    if (families.includes("rollenzeile")) {
+      if (families.some((f) => SHIELD_STRONG_FAMILIES.has(f))) summary.rollenzeileCombo++
+      else summary.rollenzeileAlone++
+    }
+    if (record.truncated) summary.truncatedCount++
+    for (const pos of record.positions) bump(summary.positionsByPart, String(pos.part))
+    if (summary.firstTs === null || record.ts < summary.firstTs) summary.firstTs = record.ts
+    if (summary.lastTs === null || record.ts > summary.lastTs) summary.lastTs = record.ts
+  }
+  summary.days = Object.keys(summary.byDay).sort()
+  summary.truncatedQuote = summary.total > 0 ? summary.truncatedCount / summary.total : null
+  return summary
+}
+
+function printShieldText(shield) {
+  console.log("Shield-Triage (nur Metadaten, keine Inhalte)")
+  console.log(
+    `Zeitraum: ${shield.firstTs ?? "-"} bis ${shield.lastTs ?? "-"}  Datensaetze: ${shield.total}  fehlerhafte Metadaten: ${shield.invalid}`,
+  )
+  console.log(`je Tag: ${shield.days.map((d) => `${d}=${shield.byDay[d]}`).join("  ") || "-"}`)
+  console.log(`Familien (Datensatz je Familie): ${Object.entries(shield.families).sort().map(([k, v]) => `${k}=${v}`).join("  ") || "-"}`)
+  console.log(
+    `rollenzeile allein: ${shield.rollenzeileAlone}  in Kombination mit starken Familien: ${shield.rollenzeileCombo}`,
+  )
+  console.log(
+    `truncated: ${shield.truncatedCount} (Quote ${shield.truncatedQuote === null ? "n/a" : shield.truncatedQuote.toFixed(3)})`,
+  )
+  console.log(`Positionen nach part-Index: ${Object.entries(shield.positionsByPart).sort().map(([k, v]) => `${k}=${v}`).join("  ") || "-"}`)
+}
+
 function table(rows, headers) {
   const widths = headers.map((header, index) =>
     Math.max(header.length, ...rows.map((row) => String(row[index] ?? "").length)),
@@ -228,6 +314,20 @@ function main() {
   if (!records.length) {
     console.error(`mcp-report: keine Datensaetze in ${file}`)
     process.exit(1)
+  }
+
+  if (argv.includes("--shield")) {
+    const shield = summarizeShield(records, {
+      since: value("since"),
+      days: value("days") ? Number(value("days")) : undefined,
+      now: value("now"),
+    })
+    if (argv.includes("--json")) {
+      console.log(JSON.stringify({ shield }, null, 2))
+      return
+    }
+    printShieldText(shield)
+    return
   }
 
   const summary = summarizeAudit(records, {

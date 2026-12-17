@@ -1,0 +1,21 @@
+# G2-Shield-Triage: Metadaten-Auswertung (17.12.2026)
+
+## Frage und Werkzeug
+
+Geprüft wird Stufe G2 der Shield-Triage: Die im Audit gespeicherten Shield-Metadaten (nur Familienlisten, Positions-Offsets und Truncation-Flag, nie Inhalte) sollen Häufigkeiten und Kombinationen sichtbar machen, ohne dass Ergebnisinhalte gelesen werden. Umgesetzt ist das als reiner Aggregationsmodus `--shield` in `src/mcp-report.mjs` (`summarizeShield` + Text-/JSON-Ausgabe): Er liest über dieselbe Datei-/Rotationslogik wie der Standard-Report (Audit-Datei plus `.1`-Rotation, `parseLines`), zählt je Tag, je Familie (Datensatz je vorhandener Familie), `rollenzeile` allein gegen in Kombination mit starken Familien, Truncated-Quote und Positionen nach `part`-Index. Unbekannte oder fehlerhafte Metadaten landen in einem eigenen Zähler (`invalid`), ungültige Zeilen brechen nicht ab. Die Standard-MCP-Auswertung mit ihren F-Kriterien ist unverändert; der neue Modus ist additiv und braucht kein neues deploypflichtiges Modul.
+
+## Datenlage (Echtlauf 17.12.2026, produktiver Audit-Stand)
+
+Der Report las den Standard-Auditstand (Windows-Standardablage unter `%LOCALAPPDATA%/opencode/permission-guard/`, Rotation mitgelesen; Pfadrolle statt Inhalt): **12 gültige Shield-Datensätze, 0 fehlerhafte Metadaten**, Zeitraum **2026-12-15 bis 2026-12-17** (erster Datensatz 2026-12-15T09:27:42Z, letzter 2026-12-17T08:46:49Z), je Tag 6 Datensätze (15.12. und 17.12.). Familien: **`rollenzeile` 9, `unsichtbar` 3**; `rollenzeile` kommt in allen 9 Fällen **allein** vor (Kombinationen mit starken Familien: 0), `truncated` nie (Quote 0,000), alle 12 Positionen haben `part`-Index 0. Die Gesamtzahl der Audit-Datensätze liegt in der Größenordnung von gut tausend; der Nenner „alle annotierten execute-Ergebnisse“ ist aus dem Audit **nicht verlässlich ableitbar**, weil die Result-Erfassung `execute`-Ergebnisse nicht allgemein abdeckt — Häufigkeitsraten sind deshalb nicht seriös rechenbar, nur absolute Zählungen und Verhältnisse innerhalb der Shield-Datensätze.
+
+## Was die Metadaten beantworten — und was nicht
+
+Beantwortbar ist damit: wie oft Shield-Treffer in diesem Fenster überhaupt auftreten (12), aus welchen Familien sie bestehen (ausschließlich `rollenzeile` allein und `unsichtbar`), ob Kombinationen mit starken Familien vorkommen (nein) und ob die Positionsliste je abgeschnitten wird (nein). **Nicht** beantwortbar ist die eigentliche Triage-Frage nach Fehlalarmen: Es gibt **keine Labels** (kein Datensatz ist als falsch-positiv oder echt markiert) und per Design keine Inhalte, an denen man das beurteilen könnte. Das Kriterium „3–7 Tage, 20–30 gelabelte Aufrufe“ ist nicht erfüllt (12 ungelabelte Datensätze an zwei Tagen, keine Labels). Aus diesen Daten lässt sich deshalb **keine Regelverengung der `rollenzeile`** ableiten — weder ihre Streichung noch ihre Beibehaltung ist aus Metadaten allein begründbar; beides bräuchte gelabelte Fälle.
+
+## Gate-Empfehlung
+
+**G2 ist als Metadaten-Auswertung abgeschlossen verfügbar** (Werkzeug + Echtlauf + Tests): Bei Bedarf jederzeit per `node src/mcp-report.mjs --shield` über den aktuellen Audit-Stand rechenbar. **G3 bleibt zurückgestellt**, bis gelabelte Fälle vorliegen (synthetisch erzeugte Fälle oder ausdrücklich freigegebene echte Fälle) **oder** der Nutzer entscheidet, dass die Metadaten-Heuristik (Stufe C: Zählung ohne Semantik) für die weitere Triage genügt. Bis dahin keine Änderung an Erkennung, Sichtbarkeit ([visible]/log-only) oder Audit-Schreibung. Die nächsten Schritte wären erstens ein synthetischer Label-Korpus für die Familien (insbesondere `rollenzeile` allein gegen starke Familien), zweitens ein klarer Nenner für die Rate (annotierte Ergebnisse vollständig erfassen oder Rate ausdrücklich aufgeben) und drittens eine ausdrückliche Entscheidung, ob Häufigkeit allein (ohne Labels) jemals eine Regelverengung tragen soll.
+
+## Grenzen
+
+n=12 Datensätze an zwei Tagen, ein Fenster, maschinenspezifisch; keine Labels, kein Nenner, keine Inhalte — Fehlalarmraten sind daraus nicht rechenbar. Die Auswertung sieht nur Shield-Datensätze, die unter `annotate` mit aktivem Audit entstanden sind; `scan`-Betrieb schreibt keine Shield-Datensätze, und abgeschaltetes Audit gar keine. Aussagen über andere Zeiträume, Maschinen oder nach Moduswechseln sind aus dieser Stichprobe nicht ableitbar.
