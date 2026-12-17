@@ -60,24 +60,57 @@ jobs:
       - name: Fallbestand unveraendert
         run: node tests/bench-mcp.mjs --change
 
+      - name: CI-Scan-Regression
+        run: node tests/test-ci-scan.mjs
+
+      - name: Workflow-Identitaet-Regression
+        run: node tests/test-guard-identity.mjs
+
       - name: Paketinhalt
         run: npm pack --dry-run
 
       - name: Keine Benutzerpfade und keine Schluessel
         if: runner.os == 'Linux'
         run: |
-          if grep -RInE '(/Users/[A-Za-z0-9._-]{3,}/|[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]{3,})' \
+          # Kein -q und keine Ausgabe ins Log: Die Suche laeuft vollstaendig
+          # (sonst koennte ein spaeter Lesefehler hinter einem fruehen
+          # Treffer verschwinden) und stdout/stderr gehen nach /dev/null,
+          # damit weder Trefferzeilen noch Scannerfehler im Log stehen.
+          # Exit 0 = Treffer, 1 = kein Treffer; jeder andere Code ist ein
+          # generischer Scanfehler und blockiert (fail-closed). Die
+          # ||-Zuweisung haelt das unter bash -e aus.
+          status=0
+          grep -RInE '(/Users/[A-Za-z0-9._-]{3,}/|[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]{3,})' \
                --exclude-dir=node_modules \
-               --include='*.js' --include='*.mjs' --include='*.json' --include='*.md' --include='*.ps1' --include='*.py' .; then
-            echo "::error::Personenbezogener Pfad gefunden."
-            exit 1
-          fi
-          if grep -RInE '(sk-[A-Za-z0-9]{16,}|oc_sk_[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})' \
+               --include='*.js' --include='*.mjs' --include='*.json' --include='*.md' --include='*.ps1' --include='*.py' . >/dev/null 2>/dev/null || status=$?
+          case "$status" in
+            0)
+              echo "::error::Personenbezogener Pfad gefunden."
+              exit 1
+              ;;
+            1)
+              ;;
+            *)
+              echo "::error::Pfadpruefung fehlgeschlagen."
+              exit 1
+              ;;
+          esac
+          status=0
+          grep -RInE '(sk-[A-Za-z0-9]{16,}|oc_sk_[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})' \
                --exclude-dir=node_modules \
-               --include='*.js' --include='*.mjs' --include='*.json' --include='*.md' --include='*.ps1' --include='*.py' .; then
-            echo "::error::Moeglicher Zugangsschluessel gefunden."
-            exit 1
-          fi
+               --include='*.js' --include='*.mjs' --include='*.json' --include='*.md' --include='*.ps1' --include='*.py' . >/dev/null 2>/dev/null || status=$?
+          case "$status" in
+            0)
+              echo "::error::Moeglicher Zugangsschluessel gefunden."
+              exit 1
+              ;;
+            1)
+              ;;
+            *)
+              echo "::error::Schluesselpruefung fehlgeschlagen."
+              exit 1
+              ;;
+          esac
           echo "Keine Benutzerpfade oder Schluessel gefunden."
 
   zeilenenden:

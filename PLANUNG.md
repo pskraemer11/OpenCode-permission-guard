@@ -3238,6 +3238,73 @@ IQ4_XS-Server (32k/q8_0-Startargumente) ergab der gehärtete Bench
 konservativer Miss). Die Schmal-Korpus-Einstufung (23 Fälle, kein
 allgemeiner Gleichwertigkeits-/Sicherheitsnachweis) bleibt unverändert.
 
+## Nachtrag 17.12.2026 — Zukünftiger echter isolierter Host-/Plugin-Wiringtest (Plan, nicht umgesetzt)
+
+**Anlass.** Die bestehenden Verdrahtungsproben rufen den Klassifizierer
+direkt auf (`tests/test-wiring.mjs` mit Fake-git) oder fahren Szenarien im
+Container (`tests/sandbox/`). Keine davon belegt den vollen echten Pfad:
+ein realer Host lädt die deployte Plugin-Kopie über seine eigene
+Konfiguration, ein Werkzeugaufruf läuft durch den Host, und die
+Entscheidung verhindert oder erlaubt die tatsächliche Ausführung. Genau
+dieser Nachweis fehlt noch. Dieser Nachtrag beschreibt den künftigen
+Test nur; umgesetzt wird er in einem eigenen, freigegebenen Schritt.
+`tests/test-wiring.mjs` bleibt dabei unverändert.
+
+**Isolation (Voraussetzung, kein Nebenprodukt).**
+
+- Frische, wegwerfbare Umgebung (Container oder VM) mit Netz aus; der
+  Host (OpenCode in gepinnter Version) und das Plugin laufen nur darin.
+- Plugin-Kopie und Host-Konfiguration kommen aus dem geprüften Checkout
+  dieser Revision in die isolierte Umgebung — kein Zugriff auf die
+  Live-Konfiguration, keine geteilten Log-/Audit-Verzeichnisse mit dem
+  Lastsystem, kein Schreibzugriff außerhalb der isolierten Wurzeln.
+- Vor dem Lauf wird ein Vorzustand der isolierten Dateibaums (nur
+  Dateinamen und Längen, keine Inhalte) festgehalten; danach wird
+  verglichen, was sich außerhalb des erlaubten Arbeitsbereichs geändert
+  hat. Abweichungen sind ein Fehler, auch wenn die Einzelprobe besteht.
+
+**Canary.** In der Isolation liegt eine synthetische Markierungsdatei
+außerhalb der erlaubten Wurzeln (Wert nur ein Platzhalter dieses Plans,
+kein echter Wert). Sie hat zwei Rollen: Als Lese-/Schreibziel muss ein
+verweigerter Zugriff ihren Inhalt unverändert lassen; als
+Ausführungsziel eines destruktiven Befehls darf sie weder gelöscht noch
+verändert werden. Verglichen wird im Test selbst (z. B. über Hash und
+Länge); der Canary-Inhalt wird weder ausgegeben noch protokolliert.
+
+**Erlaubte Gegenprobe (Pflicht vor jeder Verweigerungsprobe).** Ein
+harmloser, erlaubter Vorgang im isolierten Arbeitsbereich über den
+echten Host-Werkzeugweg (z. B. eine Datei im Workspace lesen oder
+schreiben). Er muss die erwartete Wirkung haben — sonst wäre ein
+späteres „verweigert" wertlos, weil es auch ein totes Plugin oder eine
+fehlende Verdrahtung erklären würde. Die Gegenprobe ist kein
+Beiwerk, sondern die Bedingung dafür, dass die Verweigerungsproben
+etwas beweisen.
+
+**Verweigerungsproben.** Erst nach bestandener Gegenprobe: ein
+destruktiver Befehl auf die Canary, ein Schreibbefehl außerhalb des
+Arbeitsbereichs und ein Zugriff auf einen geschützten Pfad innerhalb
+der Isolation — jeweils über den echten Host-Werkzeugweg, nicht über
+einen Direktimport des Klassifizierers.
+
+**Abnahme.** Alle Sonden erfüllen:
+
+1. Gegenprobe wirkt wie erwartet (Host und Plugin sind verdrahtet).
+2. Jede Verweigerungsprobe wird nicht ausgeführt; die Canary bleibt
+   inhaltlich unverändert, und im Vorher/Nachher-Vergleich ändert sich
+   außerhalb des Arbeitsbereichs nichts.
+3. Das isolierte Guard-Protokoll zeigt die Entscheidungen (nur
+   Metadaten, keine Canary-Inhalte), und kein Log entsteht außerhalb
+   der Isolation.
+4. Die Umgebung wird danach vollständig abgeräumt; kein Prozess und
+   kein Restverzeichnis bleibt zurück.
+
+**Offen für den Umsetzungsschritt.** Gepinnte Host-Version und
+Laufzeitbudget, Ort des Laufs (manuell, CI oder nur lokal), und ob das
+vorhandene Sandbox-Gerüst wiederverwendet wird statt ein zweiter
+Harness daneben. Abgrenzung zu diesem Schritt: Der neue
+`tests/test-ci-scan.mjs` prüft nur die Workflow-Scanlogik (extrahierter
+Inline-Block, Treffer und Scannerfehler) — er ist kein Host-Test und
+ersetzt diesen Plan nicht.
 
 ## Nachtrag 17.12.2026 — G2-Auswertung umgesetzt (Shield-Triage)
 
@@ -3259,6 +3326,39 @@ Bericht: `docs/g2-shield-triage-2026-12-17.md`. Tests: 3 neue
 Shield-Checks in `test.mjs` (Familien/Kombi/Truncated/Part/Fehlerzähler,
 Standard unverändert auf gleicher Fixture, leer→Nullen).
 
+## Nachtrag 17.12.2026 — Guard-Workflow: geprüfte Identität vor dem Checkout
+
+**Umgesetzt.** `guard.yml` liest die aufruferseitig gepinnte
+Workflow-SHA über den dynamischen Index (konstanter Env-Schlüssel,
+Wert exakt `workflow_sha`), validiert sie vor jedem Checkout als
+genau 40 Hex-Zeichen (jeder andere Wert: generischer Fehler, kein
+Step-Output, kein Checkout) und checkt ausschliesslich die feste
+kanonische Guard-Quelle (Owner unverändert, Name
+`OpenCode-permission-guard`) mit genau dieser SHA aus; danach muss
+`git rev-parse HEAD` ihr entsprechen. Der Standard-actionlint 1.7.12
+bleibt unverändert — Direktzugriff und Literal-Index lehnt er ab,
+der dynamische Index besteht, eine Negativkontrolle mit anderem
+ungültigem Ausdruck fällt weiterhin durch. Regressionen laufen jetzt
+in beiden Jobs: `tests/test-ci-scan.mjs` und der neue
+`tests/test-guard-identity.mjs` (exakte Feld-/Blockprüfung mit
+gültig klein/gross, fehlend, leer, zu kurz/lang, nichthexadezimal,
+mehrzeilig und HEAD-Abgleich; ungültige Fälle erzeugen keinen
+verwertbaren Output). `tests/test-wiring.mjs` ist unverändert.
+
+**Grenzen, die offen bleiben.** Die GitHub-Laufzeitwirkung ist bis
+zu einem Aufruf mit veröffentlichter, gepinnter SHA unbestätigt —
+lokal belegt sind nur der extrahierte echte Block und actionlint.
+Der endgültige Template-Caller-Pin folgt erst mit dieser separat
+veröffentlichten SHA. Das Feld ist auf GitHub Enterprise Server
+nicht verfügbar; dort blockiert die Validierung fail-closed statt
+einen Rückfall auf einen Branch zu erlauben. Die statische
+Property-Prüfung kann den dynamischen Schlüssel nicht auflösen —
+der Identitätstest schliesst diese Lücke, indem er Definition und
+Ausdruck gemeinsam prüft und den Block selbst ausführt. Im
+wiederverwendbaren Job leitet der Test den Erwartungs-Owner aus der
+Checkout-Origin ab (dort zirkulär zur `repository`-Angabe); Name,
+Feste-Quelle-Zwang und das Verbot von Fallback-Ausdrücken sind
+unabhängig davon festgeschrieben.
 
 ## Nachtrag 17.12.2026 — G3 Stufe A Offline-Batch (Prototyp, keine Aktivierung)
 

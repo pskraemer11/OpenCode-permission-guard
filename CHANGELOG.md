@@ -39,6 +39,45 @@ Alle wichtigen Änderungen an diesem Projekt. Format nach
   fail-closed unaufgelöst. Separater Secret-Korpus unberührt;
   Suite läuft auch unter POSIX (WSL verifiziert) mit gegateten
   Windows-Echt-Temp-Fixtures; Windows-Suite 1288/1288.
+- **Guard-Workflow über geprüfte Identität statt schwimmendem `main`
+  (17.12.2026):** `guard.yml` validiert die vom Aufrufer gepinnte
+  Workflow-SHA vor jedem Checkout (exakt 40 Hex-Zeichen, sonst
+  generischer Fehler ohne Step-Output), checkt ausschliesslich die feste
+  kanonische Guard-Quelle (Owner unverändert, Name
+  `OpenCode-permission-guard`) mit genau dieser validierten SHA als
+  `ref` aus und gleicht danach `HEAD` gegen sie ab. Der Feldzugriff
+  läuft über den dynamischen Index mit konstantem Env-Schlüssel
+  `workflow_sha`; der Standard-actionlint 1.7.12 bleibt unverändert
+  (kein `-ignore`, kein `continue-on-error`, kein `toJSON(job)`).
+  Neuer Test `tests/test-guard-identity.mjs` prüft das exakte Feld und
+  führt den echten Validierungs- und HEAD-Abgleichsblock aus (gültig
+  klein/gross, fehlend, leer, zu kurz/lang, nichthexadezimal,
+  mehrzeilig; ungültig nie mit verwertbarem Output) — vor dem Fix rot,
+  danach 54/54 unter WSL/Linux und Windows/Git-Bash. `test-ci-scan.mjs`
+  und der Identitätstest laufen jetzt in beiden Jobs (`ci.yml` im
+  normalen CI-Job, `guard.yml` im wiederverwendbaren Guard-Job), ohne
+  bestehende Checks zu entfernen; `tests/test-wiring.mjs` unverändert.
+  GitHub-Laufzeitwirkung und der endgültige Template-Caller-Pin bleiben
+  bis zur separat veröffentlichten SHA offen.
+- **CI-Privacy-Scan ohne Treffer- und Fehlerausgabe (17.12.2026):** Die
+  Schritte „Keine Benutzerpfade und keine Schluessel" (`ci.yml`) und
+  „No user paths and no keys" (`guard.yml`) verwerfen jetzt stdout/stderr
+  der Suche (`>/dev/null 2>/dev/null`); die Suche läuft vollständig (kein
+  `-q`, damit ein später Lesefehler nicht hinter einem frühen Treffer
+  verschwindet) und bildet den Exitcode fail-closed ab (0 = Treffer
+  blockiert, 1 = kein Treffer, jeder andere Code = generischer Fehler
+  blockiert, ohne Werte, Zeilen oder Scannertext im Log). Regex-Muster
+  und Dateiumfänge bleiben je Workflow unverändert (die Unterschiede
+  zwischen beiden Workflows sind Bestand). Neuer Test
+  `tests/test-ci-scan.mjs` führt den echten Inline-Block beider
+  Workflows aus (sauber, Pfad- und Schluessel-Trefferformen,
+  Umfangs-Gegenproben, unlesbares Element als Scannerfehler) und prüft,
+  dass keine Markierung in stdout/stderr erscheint; vor dem Fix rot
+  (Treffer im Log, Scannerfehler fail-open), danach 46/46 unter
+  WSL/Linux. In `PLANUNG.md` ist zusätzlich ein künftiger echter
+  isolierter Host-/Plugin-Wiringtest mit erlaubter Gegenprobe und
+  Canary beschrieben (Plan, nicht umgesetzt; `tests/test-wiring.mjs`
+  unverändert).
 - **G3 Stufe A Offline-Batch-Prototyp (17.12.2026):** Neues Werkzeug
   `tests/bench-g3-offline.mjs` mit synthetischem Korpus (24 Fälle im
   Skript) — Baseline G2-Heuristik vs. lokale Modellklassifikation.
