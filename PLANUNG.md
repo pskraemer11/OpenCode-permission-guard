@@ -42,11 +42,14 @@ Ablageort mehr.
 
 ## Offene Punkte, priorisiert
 
-Stand: 04.12.2026. Die Listen vom 20./21.11. sind gegen die späteren Nachträge
-geprüft; erledigte Punkte stehen darunter mit dem Beleg, der sie geschlossen hat.
+Stand: 04.12.2026, fortgeschrieben 22.12.2026. Die Listen vom 20./21.11. sind
+gegen die späteren Nachträge geprüft; erledigte Punkte stehen darunter mit dem
+Beleg, der sie geschlossen hat.
 
 | Prio | Punkt                            | Was fehlt                                                                                                     | Aufwand | Abhängigkeit    |
 | ---- | -------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- | --------------- |
+| P1   | P1-06 Guard-Härtung Home/Root    | `base = ~` oder `/` gilt als Schreibwurzel; in `guardOptions`/`scopeWrites` auf `ask`/`deny` begrenzen        | M       | Testfälle       |
+| P1   | P1-07 Guard-Härtung Referenzen   | Shell-Schreiben nach `~/.agents/references/*` im Projekt `.agents` als `ask-only` behandeln                   | S       | Auftrag         |
 | P2   | G2-Triage auswerten              | `kind:"shield"` (A) liefert Familien und Positionen; die Sichtung von Hand entfällt, die Auswertung steht aus | S       | G2-Triage       |
 | P2   | G3 lokales Modell im Graubereich | nur annotieren, nie blockieren; setzt die Auswertung der G2-Triage voraus                                     | L       | G2-Triage       |
 | P3   | P1-03 Shell-Pfad                 | `deny` gewinnt im Edit-Pfad, im Shell-Pfad nicht                                                              | M       | roter Fall      |
@@ -96,6 +99,64 @@ Ziel: Tests dürfen nicht von der Laufzeit-Umgebungsvariable abhängen. Im
 Test-Setup `PERMISSION_GUARD_DENY_CONSECUTIVE` auf den Default setzen oder die
 Tests parametrisieren; die Laufzeitgrenze nicht absenken. Eigene Session im
 permission-guard-Repo.
+
+### Plan P1-06: Guard-Härtung — Home/Root nicht als Schreibwurzel (22.12.2026)
+
+Befund (22.12.2026): In `plugins/permission-guard/index.js` (Zeilen 143–151)
+sind die vertrauenswürdigen Schreibwurzeln
+`[ctx.location.directory, %TEMP%/opencode]`. Startet eine Sitzung direkt in `~`
+oder in einem Laufwerks-/Dateisystem-Root (`/`), wird dieser Ordner selbst als
+Projektordner für Schreibfreigaben behandelt; Shell-Schreibbefehle innerhalb
+davon können dann `allow` erhalten. `deniedRoots` deckt nur einzelne
+Konfigurationspfade ab, nicht die gesamte Wurzel. Statische `allow`-Regeln und
+gespeicherte Freigaben laufen ohnehin am Guard vorbei; das ist eine getrennte
+Baustelle in der Konfiguration.
+
+Ziel: Home-Verzeichnis und Laufwerks-/Dateisystemwurzel gelten nie automatisch
+als vertrauenswürdiger Schreibordner; dort bleibt es bei `ask`/`deny`,
+unabhängig vom Startordner der Sitzung.
+
+Umsetzung:
+
+1. In `guardOptions`/`scopeWrites` verhindern, dass `~` oder ein
+   Laufwerks-/Dateisystem-Root als vertrauenswürdiger Schreibordner gelten
+   (z. B. `base` nur vertrauen, wenn es ein Projekt-/Git-Ordner ist oder nicht
+   Home/Root entspricht). Bessere Regel: Home und Root nie automatisch als
+   Projektordner für Schreibfreigaben behandeln; dort bleibt es bei `ask`.
+2. Testfälle ergänzen: Sitzung mit `base = ~` und `base = /`;
+   `Set-Content ~/…` und `Set-Content /…` müssen `ask`/`deny` ergeben, nicht
+   `allow`.
+3. Operativ bis zur Umsetzung: Sitzungen in den jeweiligen Projektordnern
+   (`~/Python-Projekte/...`, `.agents`) starten, nicht in `~`, `C:\` oder `/`.
+   Dann ist der vertrauenswürdige Schreibraum des Guards deckungsgleich mit dem
+   Projekt; Schreibzugriffe außerhalb fragen oder werden verweigert.
+
+Risiko: Die Wurzelprüfung darf legitime Projektordner unterhalb der Wurzel
+(z. B. `C:\work\repo`) nicht treffen; nur `base` = Home oder Root (bzw.
+übergeordnete Pfade) ist betroffen. `%TEMP%/opencode` bleibt als zusätzliche
+Schreibwurzel unberührt, solange die Temp-Fälle sie brauchen.
+
+### Plan P1-07: Guard-Härtung — `~/.agents/references/*` ask-only (22.12.2026)
+
+Befund: Die Vorgabe „`~/.agents/references/*` immer lesbar, Edit/Write `ask`"
+ist in `opencode.jsonc` für das Edit-Werkzeug umgesetzt. Shell-Schreiben prüft
+der Guard; in einer Sitzung direkt im Projekt `.agents` liegt
+`~/.agents/references/*` innerhalb des vertrauenswürdigen Projektordners und
+gilt dort nicht als ask-only.
+
+Ziel: Wenn „edit/write auf ask" auch Shell-Schreiben einschließen soll, führt
+ein Shell-Schreiben unter `~/.agents/references/*` unabhängig vom
+Sitzungsordner zu `ask` (oder `deny`); Lesen bleibt erlaubt.
+
+Umsetzung:
+
+1. In `guardOptions`/`scopeWrites` den Pfad `~/.agents/references/*` als
+   „ask-only" behandeln (Schreibziel nur mit Rückfrage), auch wenn der
+   Sitzungsordner `.agents` oder ein übergeordneter Projektordner ist.
+2. Testfälle: Sitzung im Projekt `.agents` mit `Set-Content`/`New-Item`/
+   `Out-File` unter `~/.agents/references/...` → `ask`/`deny`; `Get-Content`
+   auf denselben Pfad bleibt `allow`; Schreiben an anderen Stellen im Projekt
+   `.agents` bleibt wie bisher.
 
 ### Erledigt seit dem 20.11.2026 (fortgeschrieben 04.12.2026)
 
