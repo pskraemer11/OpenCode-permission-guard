@@ -6,8 +6,9 @@ something can be changed. The README covers function, installation and
 usage; this document covers the reasoning in detail.
 
 The sections are taken over from the former README and unchanged in
-content. Dated states and measurement series live in `PLANUNG.md`, the
-file-by-file changes in `CHANGELOG.md`.
+content. Dated states and measurement series live in the locally kept
+`PLANUNG.md`, which is not part of this repository; file-by-file changes
+are in `CHANGELOG.md`.
 
 ## Rule set in detail
 

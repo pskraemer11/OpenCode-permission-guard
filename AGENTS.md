@@ -39,8 +39,9 @@ still holds the old hash.
 
 ## History
 
-`CHANGELOG.md` says *what* changed, file by file; `MEMORIES.md` says *why*,
-with state and next step. Both are append-only.
+`CHANGELOG.md` says *what* changed, file by file; it is append-only.
+`PLANUNG.md` and `MEMORIES.md` — the *why*, with state and next step,
+append-only — are maintained locally and are not part of this repository.
 
 ## Tests — tmp_path workaround (Codex Windows sandbox)
 

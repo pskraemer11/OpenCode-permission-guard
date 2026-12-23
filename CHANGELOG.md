@@ -6,6 +6,12 @@ Alle wichtigen Änderungen an diesem Projekt. Format nach
 
 ## [Unreleased]
 
+### Entfernt
+
+- **PLANUNG.md und MEMORIES.md (23.12.2026):** Beide Dateien sind nicht
+  mehr Bestandteil des Repositories. Sie werden lokal weitergeführt und
+  dort versioniert; die bisherige Historie bleibt im Git-Verlauf erhalten.
+
 ### Hinzugefügt
 
 - **P1-04 Pfadvariablen-Auflösung gehärtet (17.12.2026):** Sichere

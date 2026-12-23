@@ -6,7 +6,8 @@ MCP-Urteil, Messverfahren und die Stellen im Code, an denen sich etwas
 dieses Dokument die Begründung im Detail.
 
 Die Abschnitte sind aus der früheren README übernommen und inhaltlich
-unverändert. Datierte Stände und Messreihen stehen in `PLANUNG.md`, die
+unverändert. Datierte Stände und Messreihen stehen in der lokal
+weitergeführten `PLANUNG.md`, die nicht Teil dieses Repositories ist; die
 dateiweisen Änderungen in `CHANGELOG.md`.
 
 ## Regelwerk im Detail
