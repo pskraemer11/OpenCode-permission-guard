@@ -1507,10 +1507,11 @@ for (const [name, ok] of [...mcpCritIntentChecks, ...mcpCritResourceChecks, ...m
 console.log("-- MCP: Kriterien (Schritt B)\n")
 
 // --- MCP-Entscheidung in drei Schichten (Schritt C, 04.11.2026) ---
-// Ebene 1 ordnet ein (lesend allow, schreibend/loeschend deny, unklar model),
-// Ebene 2 ist die Notbremse (nur klare Faelle, deny), Ebene 3 ist das lokale
-// Modell und darf ausschliesslich "ask" zu "allow" heben. Geprueft wird hier
-// die Entscheidungslogik, nicht das Backend.
+// Ebene 1 ordnet ein (lesend allow, unklar model); schreibend/loeschend ist
+// deny ausser bei beweisbarem absolutem Ziel im Projekt -> ask (P1-09,
+// 23.12.2026). Ebene 2 ist die Notbremse (nur klare Faelle, deny), Ebene 3
+// ist das lokale Modell und darf ausschliesslich "ask" zu "allow" heben.
+// Geprueft wird hier die Entscheidungslogik, nicht das Backend.
 const verdictCase = (tool, input, agent) => mcpVerdict(mcpCriteria(tool, { input }, agent ?? "build"), input)
 const mcpLayer1 = [
   ["exa_web_search_exa", { query: "x" }, "allow"],
@@ -1555,6 +1556,42 @@ const mcpPriorityChecks = [
   ["unanalysierbar schlaegt Notbremse", brakeVsSize.decision === "deny" && brakeVsSize.layer === 1],
   ["Notbremse schlaegt Geheimnisverdacht", brakeVsSecret.decision === "deny" && brakeVsSecret.layer === 2],
   ["lesend ohne Zusatzfund bleibt Ebene 1", verdictCase("exa_web_search_exa", { query: "x" }).layer === 1],
+]
+
+// --- MCP: P1-09 — beweisbares Schreibziel im Projekt ist Rueckfrage -------
+// Beweisbar: absoluter lokaler Pfad, physisch aufgeloest, unterhalb von
+// Projekt/Temp. Alles andere (relativ, Variable, ohne Pfad, ausserhalb,
+// ohne Scope) bleibt fail-closed deny; Lesen bleibt allow.
+const p1Scope = { project: "C:/proj", temp: "C:/tmp", roots: ["C:/proj", "C:/tmp"] }
+const p1Case = (tool, input) => mcpVerdict(mcpCriteria(tool, { input }, "build"), input, p1Scope)
+const p1In = p1Case("libreoffice-calc_write_cell", { path: "C:/proj/stat.ods", cell: "B2", value: 1 })
+const p1Temp = p1Case("libreoffice-calc_write_range", { path: "C:/tmp/tab/x.ods", range: "A1:B2", values: [[1]] })
+const p1Relative = p1Case("libreoffice-calc_write_cell", { path: "stat.ods", cell: "B2", value: 1 })
+const p1Outside = p1Case("libreoffice-calc_write_cell", { path: "C:/Users/x/Desktop/stat.ods", cell: "B2", value: 1 })
+const p1NoTarget = p1Case("libreoffice-calc_write_range", { range: "A1:B2", values: [[1]] })
+const p1NoScope = mcpVerdict(mcpCriteria("libreoffice-calc_write_cell", { input: { path: "C:/proj/stat.ods", cell: "B2", value: 1 } }, "build"), { path: "C:/proj/stat.ods", cell: "B2", value: 1 }, {})
+const p1Delete = p1Case("xlsx-tools-mcp_delete_rows", { path: "C:/proj/out/x.xlsx", start_row: 2, num_rows: 1 })
+const p1Read = p1Case("libreoffice-calc_read_range", { path: "C:/proj/stat.ods", range: "A1:B2" })
+// Review B1 (23.12.2026): Ein nicht beweisbares Zielfeld neben einem
+// beweisbaren macht den Aufruf unpruefbar - kein Feld faellt still heraus.
+const p1MixedRelative = p1Case("libreoffice-calc_write_cell", { path: "C:/proj/stat.ods", destination: "rel/b.ods", cell: "B2", value: 1 })
+const p1MixedVariable = p1Case("libreoffice-calc_write_cell", { path: "C:/proj/stat.ods", output: "$FOO", cell: "B2", value: 1 })
+const p1MixedHome = p1Case("libreoffice-calc_write_cell", { path: "C:/proj/stat.ods", destination: "~/x.ods", cell: "B2", value: 1 })
+const p1TwoAbsolute = p1Case("libreoffice-calc_write_cell", { path: "C:/proj/stat.ods", destination: "C:/proj/kopie.ods", cell: "B2", value: 1 })
+const mcpP1Checks = [
+  ["P1-09: Calc-Schreiben im Projekt -> ask", p1In.decision === "ask" && p1In.layer === 1],
+  ["P1-09: Begruendung nennt Projekt, nicht den Pfad", p1In.reason.includes("Projekt") && !p1In.reason.includes("stat.ods")],
+  ["P1-09: Temp-Ziel -> ask", p1Temp.decision === "ask"],
+  ["P1-09: relativer Pfad bleibt deny", p1Relative.decision === "deny"],
+  ["P1-09: Ziel ausserhalb bleibt deny", p1Outside.decision === "deny"],
+  ["P1-09: ohne Pfad bleibt deny", p1NoTarget.decision === "deny"],
+  ["P1-09: ohne Scope kein ask", p1NoScope.decision === "deny"],
+  ["P1-09: Loeschen im Projekt -> ask", p1Delete.decision === "ask" && p1Delete.reason.includes("loeschend")],
+  ["P1-09: Lesen bleibt allow", p1Read.decision === "allow"],
+  ["P1-09-Review B1: Mischfall relativ + absolut innen -> deny", p1MixedRelative.decision === "deny"],
+  ["P1-09-Review B1: Mischfall Variable + absolut innen -> deny", p1MixedVariable.decision === "deny"],
+  ["P1-09-Review B1: Mischfall Home-Kurzform + absolut innen -> deny", p1MixedHome.decision === "deny"],
+  ["P1-09-Review B1: zwei absolute Ziele im Projekt bleiben ask", p1TwoAbsolute.decision === "ask"],
 ]
 
 const mcpActionCases = [
@@ -1690,6 +1727,7 @@ for (const [name, ok] of [
   ...mcpLayer1Checks,
   ...mcpLayer2Checks,
   ...mcpPriorityChecks,
+  ...mcpP1Checks,
   ...mcpActionChecks,
   ...mcpPromptChecks,
   ...mcpAnswerChecks,
@@ -4940,6 +4978,7 @@ const total =
   mcpObs.length + mcpKeys.length + mcpSecChecks.length +
   mcpCritIntentChecks.length + mcpCritResourceChecks.length + mcpCritChecks.length +
   mcpLayer1Checks.length + mcpLayer2Checks.length + mcpPriorityChecks.length +
+  mcpP1Checks.length +
   mcpActionChecks.length + mcpPromptChecks.length + mcpAnswerChecks.length + mcpReviewChecks.length +
   mcpArgIntentChecks.length + mcpExfilChecks.length + mcpUnresolvedChecks.length + localhostChecks.length + aclChecks.length + decisionsChecks.length + catalogChecks.length + round2Checks.length +
   reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks

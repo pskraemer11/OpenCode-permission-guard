@@ -44,9 +44,11 @@ Agent: shell command or MCP call
 2  Guard (this plugin, permission.evaluate)
         ├─ reads only / writes only into trusted folders ─────▶ allow
         ├─ writes outside the project or to protected
-        │  paths, MCP write call, unresolvable target,
+        │  paths, MCP write call without a provable
+        │  in-project target, unresolvable target,
         │  call via & or . ───────────────────────────────────▶ deny
         ├─ detected send or write parameter,
+        │  provable in-project target ────────────────────────▶ ask (no model)
         │  unresolvable variable ─────────────────────────────▶ ask (no model)
         └─ not classifiable
              │
@@ -274,10 +276,10 @@ Details, the shared test cases and the differing deletion roots are in
 ## Checking it yourself
 
 ```powershell
-node tests/test.mjs                  # 1094 unit tests, classifier and reviewer
+node tests/test.mjs                  # 1304 unit tests, classifier and reviewer
 node tests/test-wiring.mjs           # fake git: deny prevents execution
 node tests/test-index.mjs            # plugin wiring, fake OpenCode
-node tests/bench-mcp.mjs             # 40 fixed MCP cases, 25 of them denials
+node tests/bench-mcp.mjs             # 54 fixed MCP cases, 31 of them denials
 node tests/smoke-reviewer.mjs        # 9 cases against the running configuration
 python -m pytest tests -q           # Codex guard
 python -m ruff check .              # Python lint

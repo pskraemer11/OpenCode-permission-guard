@@ -5791,3 +5791,53 @@ Dort bleibt es bei `ask`; ob das reicht, ist eine eigene Frage.
   `tests/artifacts/g3-offline-20261217/summary-systemone.json`,
   `docs/g3-offline-batch-2026-12-17.md`, `tests/test.mjs`,
   `PLANUNG.md`, `MEMORIES.md`, `CHANGELOG.md`.
+
+=============== Memories 23.12.2026 / P1-09 MCP-Schreiben Projektziel ===============
+## Objective
+- **Current/Completed:** Plan P1-09 umgesetzt: Ein MCP-`write`-/
+  `destructive`-Aufruf wird `ask` statt pauschal `deny`, wenn alle
+  Zielfelder absolute lokale Pfade tragen, die physisch innerhalb von
+  Projekt-, Temp- und Vertrauenswurzeln aufloesen. Kein `allow`-Pfad,
+  fail-closed unveraendert.
+
+## Important Details
+- **Verzweigung (`src/guard.js`, `mcpVerdict`):** oversized -> Notbremse
+  -> unresolved -> secret -> write/destructive -> emptyArgs -> read ->
+  model. Der Schreibast prueft ueber `mcpAbsoluteWriteTargets` nur
+  absolute Pfade (Laufwerksschema oder UNC), loest Wurzeln und Ziele
+  physisch per `physicalPath` auf; relativ/variabel/fehlend/unloesbar/
+  aussen bleibt `deny` - seit Review B1 (23.12.2026) auch im Mischfall:
+  Ein nicht absolutes Zielfeld neben beweisbaren macht den Aufruf
+  unpruefbar (`unprovable`, fail-closed). Gruende nennen nie
+  Argumentwerte („Ziel nicht bestimmbar", „Ziel nicht aufloesbar",
+  „ausserhalb des Projekts", „im Projekt (Rueckfrage)").
+  `mcpOutsidePaths` bleibt exportiert, ohne Stimme im Urteilspfad.
+- **Tests:** `tests/mcp-cases.jsonl` 54 Faelle im realen `path`-Schema
+  (nur `write-xlsx-append-inside` behaelt `file_path` als Alternative),
+  Soll 11 allow / 10 ask / 31 deny / 2 model (Review B1 ergaenzte fuenf
+  Faelle: relativer `path`, Mischfaelle relativ/`$FOO`, lesendes
+  `read_sheet`, UNC ausserhalb). Gates: `test.mjs` 1304/1304
+  (`mcpP1Checks`), `bench-mcp.mjs` 54/54, `test-wiring.mjs` 13/13,
+  `test-index.mjs` 223/223; Python unberuehrt (Stand P1-09: 153
+  bestanden / 1 uebersprungen, ruff sauber, pyright 0 Fehler).
+  `bench-model.mjs` nicht noetig (`src/reviewer.js` unberuehrt).
+- **Doku:** `SECURITY.md` (Known Limitations + Open Decisions),
+  `METHODOLOGY` en/de (Schichtentabelle, G-01-Bullet, Schritt E, warc0s-
+  Tabelle), `README` en/de (Deny-Zweig „ohne beweisbares Ziel", neuer
+  Ask-Pfeil), CHANGELOG-Eintrag unter Geaendert, PLANUNG (offener Punkt
+  entfernt, Erledigt-Zeile, Statuszeile), ADR 0008. Umsetzung der
+  Tabellen-/Diagramm-Redaktionen per Einmal-Skript
+  `staging/apply-p1-09-docs.mjs` (bytegenaue Blöcke, fail-closed, nach
+  Gebrauch ueberfluessig).
+
+## ADR-Check
+- **ADR:** ja - `docs/adr/0008-mcp-schreiben-projektziel-ask.md`
+  (generisches Allow je Werkzeug, projektrelative Pfade und Namens-
+  Allowlist jeweils verworfen).
+
+## Relevant Files
+- `src/guard.js`, `tests/mcp-cases.jsonl`, `tests/bench-mcp.mjs`,
+  `tests/test.mjs`, `SECURITY.md`, `METHODOLOGY.md`, `METHODOLOGY_de.md`,
+  `README.md`, `README_de.md`, `CHANGELOG.md`, `PLANUNG.md`,
+  `MEMORIES.md`, `docs/adr/0008-mcp-schreiben-projektziel-ask.md`,
+  `staging/apply-p1-09-docs.mjs`.

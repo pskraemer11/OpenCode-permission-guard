@@ -1556,7 +1556,8 @@ export function mcpCriteria(action, metadata, agent, sessionID) {
 //
 // Ebene 2 (Notbremse) laeuft VOR Ebene 1: ein klarer Fall von Zerstoerung
 // wird aktiv verweigert, nicht nur nachgefragt. Ebene 1 beantwortet die
-// eingeordneten Faelle (lesend -> allow, schreibend/loeschend -> ask);
+// eingeordneten Faelle (lesend -> allow, schreibend/loeschend -> deny; seit
+// P1-09 gilt ask, wenn das Ziel beweisbar absolut im Projekt liegt);
 // bleibt die Absicht unklar, gibt sie "model" zurueck und Ebene 3 (lokales
 // Modell) entscheidet. "unanalysierbar" (zu grosse Argumente) wird bewusst
 // NICHT als destruktiv gewertet - ein Groessenlimit ist kein Fund.
@@ -1641,9 +1642,13 @@ const MCP_WRITE_PATH_FIELDS = new Set([
 ])
 
 // Schreibziele, die ausserhalb von Projekt, Temp und den vertrauten Ordnern
-// liegen. Relative Ziele gelten gegen das Projekt; `..` wird dabei aufgeloest.
-// Ohne Projekt ist kein Vergleich moeglich - dann bleibt es beim bisherigen
-// "ask" (der Aufrufer hat die Grenze nicht mitgegeben).
+// liegen (lexikalischer Abgleich). Relative Ziele gelten gegen das Projekt;
+// `..` wird dabei aufgeloest. Ohne Projekt ist kein Vergleich moeglich.
+// mcpVerdict nutzt seit P1-09 (23.12.2026) darueber hinaus die strengere
+// absolute und physische Pruefung (mcpAbsoluteWriteTargets), die seit
+// Review B1 (23.12.2026) nicht absolute Zielfelder als unpruefbar meldet
+// statt sie still zu verwerfen; dieser Export bleibt bestehen, wird vom
+// Urteilspfad aber nicht mehr verwendet.
 export function mcpOutsidePaths(input, scope = {}) {
   const project = String(scope.project ?? scope.base ?? "")
   if (!project) return []
@@ -1666,6 +1671,34 @@ export function mcpOutsidePaths(input, scope = {}) {
     if (!roots.some((root) => isUnder(norm, root))) outside.push(String(key).toLowerCase())
   })
   return outside
+}
+
+// Beweisbare Schreibziele eines MCP-Aufrufs (P1-09, 23.12.2026): nur
+// absolute lokale Pfade (Laufwerkspfad oder UNC) aus den Schreibzielfeldern,
+// normalisiert. Relative Pfade sowie `~`/`$`/`%`-Werte werden bewusst NICHT
+// als Ziele aufgenommen: Das Arbeitsverzeichnis eines MCP-Servers ist
+// unbekannt, und ein relatives `path` kann auch ein Remote-Repo-Pfad sein
+// (Risikoabschnitt P1-09). Seit Review B1 (23.12.2026) faellt so ein Wert
+// nicht mehr still unter den Tisch: `unprovable` meldet jeden nicht-leeren,
+// nicht absoluten Wert eines Schreibzielfelds, und der Aufruf bleibt
+// fail-closed deny. Ein Zielfeldname wie `output`/`target`/`destination`
+// mit blossem Wort kann auch ein Bezeichner sein - im Zweifel deny, das
+// ist die Repo-Regel.
+function mcpAbsoluteWriteTargets(input) {
+  const targets = []
+  let unprovable = false
+  walkMcpValues(input, (key, value) => {
+    if (!MCP_WRITE_PATH_FIELDS.has(String(key).toLowerCase())) return
+    const raw = value.trim()
+    if (!raw) return
+    if (!/^[A-Za-z]:[\\/]/.test(raw) && !raw.startsWith("\\\\")) {
+      unprovable = true
+      return
+    }
+    const norm = normPath(raw)
+    if (norm) targets.push(norm)
+  })
+  return { targets, unprovable }
 }
 
 function mcpBrake(criteria, input) {
@@ -1707,7 +1740,7 @@ function mcpBrake(criteria, input) {
 // Liefert { decision, layer, reason }. "model" ist keine Endentscheidung:
 // der Aufrufer befragt dann Ebene 3 und uebernimmt deren Ergebnis.
 // `scope` ({project, temp, roots}) erlaubt den Pfadabgleich schreibender
-// Aufrufe; ohne scope bleibt es beim bisherigen "ask".
+// Aufrufe; ohne scope ist Schreiben/Loeschen deny (keine Projektgrenze).
 export function mcpVerdict(criteria, input, scope = {}) {
   if (!criteria || !criteria.isMcp) {
     return { decision: "ask", layer: 1, reason: "kein MCP-Aufruf" }
@@ -1736,30 +1769,39 @@ export function mcpVerdict(criteria, input, scope = {}) {
   if (context.secret) {
     return { decision: "ask", layer: 1, reason: "Geheimnisverdacht in den Argumenten" }
   }
+  if (intent === "write" || intent === "destructive") {
+    // P1-09 (23.12.2026) lockert G-01 (24.11.2026) zielbezogen: Beweisbar im
+    // Projekt/Temp liegende absolute Ziele werden zur Rueckfrage gestellt
+    // (ask), nie freigegeben - die Freigabe bleibt beim Nutzer. Ausserhalb,
+    // relativ, Variablen, physikalisch unloesbar (Junction/Symlink via
+    // physicalPath) oder ganz ohne Pfad bleibt deny; seit Review B1
+    // (23.12.2026) auch im Mischfall: Ein nicht beweisbares Zielfeld neben
+    // beweisbaren macht den Aufruf unpruefbar. Die physische Aufloesung
+    // laeuft wie in der Shell-Pruefung: Wurzeln und Ziele durch physicalPath
+    // aufgeloest - synthetische Testpfade bleiben dadurch konsistent.
+    const label = intent === "write" ? "schreibend" : "loeschend"
+    const verb = criteria.action?.verb || (intent === "write" ? "write" : "delete")
+    const { targets, unprovable } = mcpAbsoluteWriteTargets(input)
+    if (!targets.length || unprovable) return { decision: "deny", layer: 1, reason: `${label} verboten (${verb}: Ziel nicht bestimmbar)` }
+    const project = String(scope.project ?? scope.base ?? "")
+    if (!project) return { decision: "deny", layer: 1, reason: `${label} verboten (${verb}: keine Projektgrenze)` }
+    const physRoots = [project, scope.temp, ...(scope.roots ?? [])]
+      .filter(Boolean).map((root) => physicalPath(normPath(root))).filter(Boolean)
+    if (!physRoots.length) return { decision: "deny", layer: 1, reason: `${label} verboten (${verb}: Grenzen nicht aufloesbar)` }
+    let outside = 0
+    for (const target of targets) {
+      const phys = physicalPath(target)
+      if (!phys) return { decision: "deny", layer: 1, reason: `${label} verboten (${verb}: Ziel nicht aufloesbar)` }
+      if (!physRoots.some((root) => isUnder(phys, root))) outside++
+    }
+    if (outside) return { decision: "deny", layer: 1, reason: `${label} ausserhalb des Projekts (${outside})` }
+    return { decision: "ask", layer: 1, reason: `${label} im Projekt (${verb}: Rueckfrage)` }
+  }
   if (context.emptyArgs) {
     return { decision: "ask", layer: 1, reason: "keine Argumente" }
   }
   if (intent === "read") {
     return { decision: "allow", layer: 1, reason: `nur lesend (${criteria.action?.verb || "read"})` }
-  }
-  if (intent === "write") {
-    // G-01 (24.11.2026): Echte Schreibzugriffe werden verboten, nicht nur
-    // gefragt. Ein ask ist keine Schutzmassnahme, weil es bei Gewöhnung
-    // weggeklickt wird. Schreiben ausserhalb von Projekt und Temp bleiben
-    // ohnehin deny; auch innerhalb der Grenzen gilt jetzt deny. Lesen
-    // (intent read oben) bleibt erlaubt.
-    const outside = mcpOutsidePaths(input, scope)
-    if (outside.length) {
-      return { decision: "deny", layer: 1, reason: `schreibend ausserhalb des Projekts (${outside.length})` }
-    }
-    return { decision: "deny", layer: 1, reason: `schreibend verboten (${criteria.action?.verb || "write"})` }
-  }
-  if (intent === "destructive") {
-    const outside = mcpOutsidePaths(input, scope)
-    if (outside.length) {
-      return { decision: "deny", layer: 1, reason: `loeschend ausserhalb des Projekts (${outside.length})` }
-    }
-    return { decision: "deny", layer: 1, reason: `loeschend verboten (${criteria.action?.verb || "delete"})` }
   }
   return { decision: "model", layer: 3, reason: "Absicht nicht einordenbar" }
 }

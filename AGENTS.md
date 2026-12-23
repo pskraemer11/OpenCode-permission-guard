@@ -7,7 +7,7 @@ Working rules for agents in this repository.
 ```powershell
 node tests/test.mjs              # full suite, exit code 1 on any mismatch
 node tests/test-wiring.mjs       # fake git: deny prevents execution
-node tests/bench-mcp.mjs         # 40 fixed cases, 25 of them denials
+node tests/bench-mcp.mjs         # 54 fixed cases, 31 of them denials
 python -m pytest tests -q        # Codex guard, including tests/shared-cases.jsonl
 python -m ruff check .           # Python lint
 python -m pyright                # Python type check
