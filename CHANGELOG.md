@@ -512,6 +512,19 @@ Alle wichtigen Änderungen an diesem Projekt. Format nach
 
 ### Geändert
 
+- **P1-09 MCP-Schreiben mit beweisbarem Projektziel (23.12.2026):** Ein
+  `write`-/`destructive`-Aufruf ist nicht mehr pauschal `deny`, sondern `ask`,
+  wenn alle Zielfelder absolute lokale Pfade tragen, die physisch innerhalb
+  von Projekt-, Temp- und Vertrauenswurzeln auflösen (`src/guard.js`:
+  `mcpAbsoluteWriteTargets`/`mcpVerdict`). Außerhalb, relativ, variabel,
+  physikalisch unlösbar oder fehlende Ziele bleiben `deny`; seit Review B1
+  (23.12.2026) gilt das auch für den Mischfall, in dem neben einem beweisbaren
+  Ziel ein Zielfeld einen nicht absoluten Wert trägt. Ein `allow` aus diesem
+  Ast gibt es nicht. `tests/mcp-cases.jsonl` wächst auf 54 Fälle mit
+  `path`-Schema (ein Fall behält `file_path`), `tests/bench-mcp.mjs` erwartet
+  11 `allow`, 10 `ask`, 31 `deny`, 2 `model`; `tests/test.mjs` prüft die
+  Verzweigung (`mcpP1Checks`). Doku: `SECURITY.md`, `METHODOLOGY*.md`,
+  `README*.md`, `docs/adr/0008-mcp-schreiben-projektziel-ask.md`, `PLANUNG.md`.
 - **Decider-Ketten-IDs als exakte API-Slugs (16.12.2026):** In
   `docs/adr/0004-openrouter-decider-statt-kev.md`, `README.md`/`README_de.md`,
   `METHODOLOGY.md`/`METHODOLOGY_de.md` und `PLANUNG.md` steht die Kette jetzt

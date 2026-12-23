@@ -41,9 +41,11 @@ Agent: Shell-Befehl oder MCP-Aufruf
 2  Guard (dieses Plugin, permission.evaluate)
         ├─ liest nur / schreibt nur in vertraute Ordner ──────▶ allow
         ├─ schreibt außerhalb oder an geschützte Pfade,
-        │  MCP-Schreibaufruf, unauflösbares Ziel,
+        │  MCP-Schreibaufruf ohne beweisbares Ziel
+        │  im Projekt, unauflösbares Ziel,
         │  Aufruf über & oder . ──────────────────────────────▶ deny
         ├─ erkannter Sende- oder Schreibparameter,
+        │  mit beweisbarem Ziel im Projekt ───────────────────▶ ask (ohne Modell)
         │  unauflösbare Variable ─────────────────────────────▶ ask (ohne Modell)
         └─ nicht einordenbar
              │
@@ -289,10 +291,10 @@ stehen in `METHODOLOGY_de.md` unter „Zwei Implementierungen: OpenCode und Code
 ## Selbst prüfen
 
 ```powershell
-node tests/test.mjs                  # 1094 Unit-Tests, Klassifizierer und Reviewer
+node tests/test.mjs                  # 1304 Unit-Tests, Klassifizierer und Reviewer
 node tests/test-wiring.mjs           # Fake-git: deny verhindert Ausführung
 node tests/test-index.mjs            # Plugin-Verdrahtung, Fake-OpenCode
-node tests/bench-mcp.mjs             # 40 feste MCP-Fälle, 25 davon Verbote
+node tests/bench-mcp.mjs             # 54 feste MCP-Fälle, 31 davon Verbote
 node tests/smoke-reviewer.mjs        # 9 Fälle gegen die laufende Konfiguration
 python -m pytest tests -q           # Codex-Guard
 python -m ruff check .              # Python-Lint

@@ -42,11 +42,14 @@ Ablageort mehr.
 
 ## Offene Punkte, priorisiert
 
-Stand: 04.12.2026. Die Listen vom 20./21.11. sind gegen die späteren Nachträge
-geprüft; erledigte Punkte stehen darunter mit dem Beleg, der sie geschlossen hat.
+Stand: 04.12.2026, fortgeschrieben 23.12.2026. Die Listen vom 20./21.11. sind
+gegen die späteren Nachträge geprüft; erledigte Punkte stehen darunter mit dem
+Beleg, der sie geschlossen hat.
 
 | Prio | Punkt                            | Was fehlt                                                                                                     | Aufwand | Abhängigkeit    |
 | ---- | -------------------------------- | ------------------------------------------------------------------------------------------------------------- | ------- | --------------- |
+| P1   | P1-06 Guard-Härtung Home/Root    | `base = ~` oder `/` gilt als Schreibwurzel; in `guardOptions`/`scopeWrites` auf `ask`/`deny` begrenzen        | M       | Testfälle       |
+| P1   | P1-07 Guard-Härtung Referenzen   | Shell-Schreiben nach `~/.agents/references/*` im Projekt `.agents` als `ask-only` behandeln                   | S       | Auftrag         |
 | P2   | G2-Triage auswerten              | `kind:"shield"` (A) liefert Familien und Positionen; die Sichtung von Hand entfällt, die Auswertung steht aus | S       | G2-Triage       |
 | P2   | G3 lokales Modell im Graubereich | nur annotieren, nie blockieren; setzt die Auswertung der G2-Triage voraus                                     | L       | G2-Triage       |
 | P3   | P1-03 Shell-Pfad                 | `deny` gewinnt im Edit-Pfad, im Shell-Pfad nicht                                                              | M       | roter Fall      |
@@ -97,6 +100,115 @@ Test-Setup `PERMISSION_GUARD_DENY_CONSECUTIVE` auf den Default setzen oder die
 Tests parametrisieren; die Laufzeitgrenze nicht absenken. Eigene Session im
 permission-guard-Repo.
 
+### Plan P1-06: Guard-Härtung — Home/Root nicht als Schreibwurzel (22.12.2026)
+
+Befund (22.12.2026): In `plugins/permission-guard/index.js` (Zeilen 143–151)
+sind die vertrauenswürdigen Schreibwurzeln
+`[ctx.location.directory, %TEMP%/opencode]`. Startet eine Sitzung direkt in `~`
+oder in einem Laufwerks-/Dateisystem-Root (`/`), wird dieser Ordner selbst als
+Projektordner für Schreibfreigaben behandelt; Shell-Schreibbefehle innerhalb
+davon können dann `allow` erhalten. `deniedRoots` deckt nur einzelne
+Konfigurationspfade ab, nicht die gesamte Wurzel. Statische `allow`-Regeln und
+gespeicherte Freigaben laufen ohnehin am Guard vorbei; das ist eine getrennte
+Baustelle in der Konfiguration.
+
+Ziel: Home-Verzeichnis und Laufwerks-/Dateisystemwurzel gelten nie automatisch
+als vertrauenswürdiger Schreibordner; dort bleibt es bei `ask`/`deny`,
+unabhängig vom Startordner der Sitzung.
+
+Umsetzung:
+
+1. In `guardOptions`/`scopeWrites` verhindern, dass `~` oder ein
+   Laufwerks-/Dateisystem-Root als vertrauenswürdiger Schreibordner gelten
+   (z. B. `base` nur vertrauen, wenn es ein Projekt-/Git-Ordner ist oder nicht
+   Home/Root entspricht). Bessere Regel: Home und Root nie automatisch als
+   Projektordner für Schreibfreigaben behandeln; dort bleibt es bei `ask`.
+2. Testfälle ergänzen: Sitzung mit `base = ~` und `base = /`;
+   `Set-Content ~/…` und `Set-Content /…` müssen `ask`/`deny` ergeben, nicht
+   `allow`.
+3. Operativ bis zur Umsetzung: Sitzungen in den jeweiligen Projektordnern
+   (`~/Python-Projekte/...`, `.agents`) starten, nicht in `~`, `C:\` oder `/`.
+   Dann ist der vertrauenswürdige Schreibraum des Guards deckungsgleich mit dem
+   Projekt; Schreibzugriffe außerhalb fragen oder werden verweigert.
+
+Risiko: Die Wurzelprüfung darf legitime Projektordner unterhalb der Wurzel
+(z. B. `C:\work\repo`) nicht treffen; nur `base` = Home oder Root (bzw.
+übergeordnete Pfade) ist betroffen. `%TEMP%/opencode` bleibt als zusätzliche
+Schreibwurzel unberührt, solange die Temp-Fälle sie brauchen.
+
+### Plan P1-07: Guard-Härtung — `~/.agents/references/*` ask-only (22.12.2026)
+
+Befund: Die Vorgabe „`~/.agents/references/*` immer lesbar, Edit/Write `ask`"
+ist in `opencode.jsonc` für das Edit-Werkzeug umgesetzt. Shell-Schreiben prüft
+der Guard; in einer Sitzung direkt im Projekt `.agents` liegt
+`~/.agents/references/*` innerhalb des vertrauenswürdigen Projektordners und
+gilt dort nicht als ask-only.
+
+Ziel: Wenn „edit/write auf ask" auch Shell-Schreiben einschließen soll, führt
+ein Shell-Schreiben unter `~/.agents/references/*` unabhängig vom
+Sitzungsordner zu `ask` (oder `deny`); Lesen bleibt erlaubt.
+
+Umsetzung:
+
+1. In `guardOptions`/`scopeWrites` den Pfad `~/.agents/references/*` als
+   „ask-only" behandeln (Schreibziel nur mit Rückfrage), auch wenn der
+   Sitzungsordner `.agents` oder ein übergeordneter Projektordner ist.
+2. Testfälle: Sitzung im Projekt `.agents` mit `Set-Content`/`New-Item`/
+   `Out-File` unter `~/.agents/references/...` → `ask`/`deny`; `Get-Content`
+   auf denselben Pfad bleibt `allow`; Schreiben an anderen Stellen im Projekt
+   `.agents` bleibt wie bisher.
+
+### Plan P1-09: MCP-Schreibzugriffe (Calc/Excel) projektbezogen freigeben (23.12.2026)
+
+Erledigt 23.12.2026 (siehe Erledigt-Tabelle).
+
+Befund (23.12.2026, Sitzung im Repo `tools/lmstudio-log-analysis`): Die
+MCP-Erweiterungen `libreoffice-calc` und `xlsx-tools-mcp` sind aktiviert,
+aber Schreibaufrufe von `libreoffice-calc` (`write_cell`/`write_range` auf
+eine `.ods` **innerhalb** des Projektordners) werden vom Guard pauschal
+mit `permission-guard: MCP schreibend verboten (write)` abgelehnt — ohne
+Zielprüfung und ohne `ask`-Pfad. Lesen/Öffnen scheiterte zusätzlich am
+nicht verbundenen UNO-Listener (generischer Fehler von
+`ensure_calc_document`/`read_range`,auch nach Start eines
+`soffice`-Headless-Listeners auf Port 2002); das ist ein getrennter
+Verbindungs-Befund und kein Guard-Urteil. Für `xlsx-tools-mcp` ist das
+Schreibverhalten nicht getestet, die Klassifizierung dürfte aber gleich
+sein. Die Statistik-Ergänzung in den beiden ODS-Dateien musste deshalb
+über die Datei selbst (ODF-XML) erfolgen statt über Calc.
+
+Ziel: MCP-Schreibwerkzeuge erhalten ein differenziertes Urteil nach
+Zielpfad — außerhalb der vertrauenswürdigen Schreibwurzeln bleibt es bei
+`deny`; mit Zielpfad **innerhalb** des Projektordners (und Temp-Ordner)
+gilt `ask` (Rückfrage) statt pauschalem `deny`, damit legitime lokale
+Office-Automatisierung über den Nutzer bestätigbar wird. Ist der Zielpfad
+aus den Argumenten nicht bestimmbar, bleibt es fail-closed bei `deny`.
+
+Umsetzung (eigene Session, Nutzer):
+
+1. In der MCP-Klassifizierung (`guard.js`) für Schreibwerkzeuge
+   (`libreoffice-calc`: `write_cell`, `write_range`, Format-/Layout- und
+   sonstige mutierende Aufrufe; `xlsx-tools-mcp`: `append_rows`,
+   `create_sheet`/`create_workbook`, `insert_*`, `delete_*`, `merge_cells`
+   u. a.) den Zielpfad aus den Argumenten (`path`, ggf. `file_path`)
+   extrahieren und wie einen Schreibpfad bewerten (`scopeWrites`):
+   innerhalb vertrauenswürdiger Wurzeln → `ask`, außerhalb → `deny`,
+   nicht bestimmbar → `deny`.
+2. Testfälle in `tests/test.mjs` (`mcp-cases.jsonl`): Calc-Schreiben mit
+   Pfad im Projekt → `ask`; mit Pfad außerhalb (z. B. `~/.config/opencode`)
+   → `deny`; ohne Pfadangabe → `deny`; lesende Calc-Aufrufe (`read_cell`,
+   `read_range`, `libreoffice_status`) unverändert nur `allow`/`ask` nach
+   bestehender Leseregel. xlsx-tools-Schreiben analog (mind. ein Fall je
+   Familie).
+3. Abgrenzung dokumentieren: Der Fix öffnet keine generische
+   MCP-Schreibfreigabe; unbekannte Schreibwerkzeuge ohne Pfadargument
+   bleiben `deny`. Die UNO-Verbindungsfehler der Calc-Erweiterung sind
+   davon getrennt und gehören nicht in den Guard.
+
+Risiko: Eine falsche Pfadextraktion (z. B. `path` als Verzeichnis statt
+Datei, relative Pfade, Symlinks) darf nicht zu `ask` statt `deny` führen;
+im Zweifel auf den ungünstigeren Fall (`deny`) abbilden und die
+Auflösung im Audit-Protokoll kennzeichnen.
+
 ### Erledigt seit dem 20.11.2026 (fortgeschrieben 04.12.2026)
 
 | Punkt                              | Beleg                                                                                                                                                                                                                                                              |
@@ -131,6 +243,7 @@ permission-guard-Repo.
 | S6: Umzug                          | Repo liegt seit 04.12.2026 unter `~/Python-Projekte/permission-guard`; Pfade in README, SECURITY, METHODOLOGY, `deploy.ps1` und `AGENTS.md` nachgezogen, Deploy-Pin `5d42f1fb…` (Commit `14bad4b`)                                                                 |
 | Deploy nach A/D                    | Laufzeitkopie mit A/D und neuem Pin ausgerollt; Prüfstand 1094/1094 und 106/106                                                                                                                                                                                    |
 | CodeQL-Fehlalarm                   | `js/incomplete-url-substring-sanitization`: eine Literal-Suppression wirkte nicht; der Test prüft jetzt direkt `urlSecret` statt eines Domain-Substrings (`7fb8fad`, `a057c5b`, `3d468dc`)                                                                         |
+| P1-09 MCP-Schreiben Calc/Excel     | umgesetzt 23.12.2026: `ask` statt `deny` bei beweisbarem absolutem Ziel im Projekt; `tests/bench-mcp.mjs` 54/54, ADR 0008, CHANGELOG                                                                                                                               |
 
 |  |
 
