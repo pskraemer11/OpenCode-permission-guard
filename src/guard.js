@@ -1209,25 +1209,67 @@ function findSecrets(script) {
     if (!SAFE_ENV.has(m[1].toUpperCase())) hits.push(`$env:${m[1]}`)
   }
   if (/Get-ChildItem\s+Env:/i.test(script) || /Get-ChildItem\s+-Path\s+Env:/i.test(script)) hits.push("Env:")
-  // Env-Provider in jeder Schreibweise (P1-08, 23.12.2026): Die
-  // Drive-Form Env:NAME, die verkettete Form 'Env:' + 'NAME' und die
+  // Env-Provider in jeder Schreibweise (P1-08, 23.12.2026; Verkettungen
+  // mit Schnitt in Env:/Environment::, Reviewer-BLOCKER-1 23.12.2026): Die
+  // Drive-Form Env:NAME, +-Ketten aus String-Literalen und literal
+  // gebundenen Variablen (etwa 'E' + 'nv:FOO', 'Env' + ':FOO',
+  // 'Envir' + 'onment::FOO' oder $x = 'E' mit $x + 'nv:FOO') und die
   // providervollqualifizierte Form Environment::NAME werden unabhaengig
   // vom Cmdlet erkannt (Get-Item/Get-Content/Get-ItemProperty/
-  // Get-ChildItem, auch ueber -Path/-LiteralPath und Join-Path); ein
-  // blosses Env: ohne Namen (Liste aller Variablen oder dynamisch
-  // zusammengesetzt, etwa ueber eine Variable) bleibt immer Rueckfrage.
-  // Nur SAFE_ENV-Namen bleiben erlaubt. Statische deny-Muster der
-  // Host-Konfiguration bleiben unberuehrt: der Guard liefert hier nur
-  // ask-Verdacht und lockert kein deny.
-  const envConcatMasked = script.replace(
-    /(['"])Env:\1\s*\+\s*(['"])([A-Za-z_][\w]*)\2/gi,
-    (m, _q1, _q2, name) => {
-      if (!SAFE_ENV.has(name.toUpperCase())) hits.push("Env:")
-      return " ".repeat(m.length)
-    },
-  )
+  // Get-ChildItem, auch ueber -Path/-LiteralPath und Join-Path). Dazu
+  // laeuft ein Shadow-Durchlauf in Textreihenfolge: reine Literal-
+  // Zuweisungen werden wie in updateVarMap gebunden (Backtick- und
+  // Interpolationswerte loeschen die Bindung), vollstaendig aufloesbare
+  // +-Ketten werden zu einem vereinten Text zusammengefuehrt und mit
+  // derselben env:/Environment::-Pruefung inkl. SAFE_ENV-Ausnahmen
+  // bewertet. Aufloesbare Ketten werden im maskierten Text leer ersetzt,
+  // damit die direkte Erkennung keine Leernamen-Treffer liefert
+  // ('Env:' + 'TEMP' bleibt so erlaubt); nicht aufloesbare Ketten bleiben
+  // unmaskiert und fallen in die bisherige Erkennung zurueck.
+  // Statische Grenze (dokumentiert, analog Call-Operator/Dot-Sourcing
+  // oben): berechnete Formen wie -join, [string]::Concat, -f-
+  // Formatierung und Variablen-Fragmente ohne aufloesbare Literal-
+  // Bindung werden nicht nachgebaut; sie bleiben wie bisher unbewertet.
+  // Ein blosses Env: ohne Namen bleibt Rueckfrage. Nur SAFE_ENV-Namen
+  // bleiben erlaubt. Statische deny-Muster der Host-Konfiguration bleiben
+  // unberuehrt: der Guard liefert hier nur ask-Verdacht und lockert kein
+  // deny.
+  const envVarBindings = new Map()
+  const joinedEnvTexts = []
+  const envChainRe =
+    /\$(\w+)\s*=\s*(?:'([^'\r\n]*)'|"([^"\r\n]*)")(?!\s*\+)|(?:'[^'\r\n]*'|"[^"\r\n]*"|\$\{?\w+\}?)(?:\s*\+\s*(?:'[^'\r\n]*'|"[^"\r\n]*"|\$\{?\w+\}?))+/g
+  const envConcatMasked = script.replace(envChainRe, (m, assignName, singleValue, doubleValue) => {
+    if (assignName !== undefined) {
+      const value = singleValue ?? doubleValue ?? ""
+      if (value.includes("`") || value.includes("$")) envVarBindings.delete(assignName.toLowerCase())
+      else envVarBindings.set(assignName.toLowerCase(), value)
+      return m
+    }
+    const parts = []
+    for (const part of m.matchAll(/'([^'\r\n]*)'|"([^"\r\n]*)"|\$\{?(\w+)\}?/g)) {
+      const literal = part[1] ?? part[2]
+      if (literal !== undefined) {
+        if (literal.includes("`")) return m
+        parts.push(literal)
+      } else {
+        const bound = envVarBindings.get(part[3].toLowerCase())
+        if (bound === undefined) return m
+        parts.push(bound)
+      }
+    }
+    joinedEnvTexts.push(parts.join(""))
+    return " ".repeat(m.length)
+  })
   for (const m of envConcatMasked.matchAll(/\benv:([A-Za-z_][\w]*)?/gi)) {
     if (!m[1] || !SAFE_ENV.has(m[1].toUpperCase())) hits.push("Env:")
+  }
+  for (const joined of joinedEnvTexts) {
+    for (const m of joined.matchAll(/\benv:([A-Za-z_][\w]*)?/gi)) {
+      if (!m[1] || !SAFE_ENV.has(m[1].toUpperCase())) hits.push("Env:")
+    }
+    for (const m of joined.matchAll(/Environment::([A-Za-z_][\w]*)?/gi)) {
+      if (!m[1] || !SAFE_ENV.has(m[1].toUpperCase())) hits.push("Env:")
+    }
   }
   for (const m of script.matchAll(/Environment::([A-Za-z_][\w]*)?/gi)) {
     if (!m[1] || !SAFE_ENV.has(m[1].toUpperCase())) hits.push("Env:")
@@ -2638,6 +2680,10 @@ function deniedRoots(base, opts) {
 // Home-Verzeichnis ist oder es enthält (Vorfahrer), wird deshalb aus den
 // vertrauten Wurzeln entfernt; der Temp-Ordner bleibt unberührt. Projektordner
 // unterhalb des Home-Verzeichnisses bleiben vertrauenswürdig.
+// Voraussetzung: opts.home ist Pflicht. Die Produktion setzt es immer in
+// src/index.js (guardOptions, home: os.homedir()); ohne home sind der
+// Home-Filter hier und der references-Schutz in writeAskOnly still aus
+// (beide Stellen pruefen "if (opts.home)").
 function isBroadWriteRoot(root, opts) {
   if (!root) return true
   if (root === "" || /^[a-z]:$/.test(root) || root === "\\") return true
@@ -2674,7 +2720,10 @@ const ASK_ONLY_FILES = new Set(["shell-reviewer.config.json", "opencode.jsonc"])
 // Zusaetzlich gilt <home>/.agents/references/* unabhaengig von base als
 // Rueckfrage (P1-07, Zustandsblatt dieser Ablage gehoert nicht zum
 // vertrauten Projekt-Schreibraum, auch wenn die Sitzung in .agents oder
-// einem uebergeordneten Ordner laeuft).
+// einem uebergeordneten Ordner laeuft). Voraussetzung wie bei
+// trustedWriteRoots: opts.home ist Pflicht (Produktion setzt es immer in
+// src/index.js guardOptions); ohne home ist dieser references-Schutz
+// still aus.
 function writeAskOnly(abs, base, opts = {}) {
   if (opts.home) {
     const homeLogical = resolveTarget(opts.home, opts, null, new Map())

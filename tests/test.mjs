@@ -986,6 +986,14 @@ const p1EnvChecks = []
     ["P1-08 Get-ChildItem -LiteralPath Env:FOO ask", evaluate("Get-ChildItem -LiteralPath Env:FOO", undefined).decision === "ask"],
     ["P1-08 Get-Content Env:SECRET ask (Guard)", evaluate("Get-Content Env:SECRET", undefined).decision === "ask"],
     ["P1-08 Get-ChildItem Env: ask", evaluate("Get-ChildItem Env:", undefined).decision === "ask"],
+    // Reviewer-BLOCKER-1 (23.12.2026): Schnitt in Env:/Environment:: in +-Ketten.
+    ["P1-08 Get-Item ('E' + 'nv:CUSTOM_VALUE') ask", evaluate("Get-Item ('E' + 'nv:CUSTOM_VALUE')", undefined).decision === "ask"],
+    ["P1-08 Get-Item ('Env' + ':FOO') ask", evaluate("Get-Item ('Env' + ':FOO')", undefined).decision === "ask"],
+    ["P1-08 $x='E'; Get-Item ($x+'nv:FOO') ask", evaluate("$x='E'\nGet-Item ($x+'nv:FOO')", undefined).decision === "ask"],
+    ["P1-08 Get-Item ('Envir' + 'onment::FOO') ask", evaluate("Get-Item ('Envir' + 'onment::FOO')", undefined).decision === "ask"],
+    ["P1-08 Get-Item ('E' + 'nv:TEMP') allow", evaluate("Get-Item ('E' + 'nv:TEMP')", undefined).decision === "allow"],
+    ["P1-08 $x='E'; Get-Item ($x+'nv:TEMP') allow", evaluate("$x='E'\nGet-Item ($x+'nv:TEMP')", undefined).decision === "allow"],
+    ["P1-08 Get-Item ('Envir' + 'onment::TEMP') allow", evaluate("Get-Item ('Envir' + 'onment::TEMP')", undefined).decision === "allow"],
   )
 }
 for (const [name, ok] of p1EnvChecks) {
@@ -3080,6 +3088,9 @@ round2Checks.push(["Shell-Anfrage enthaelt Projekt- und Temp-Ordner", shellReq.s
       mkdirSync(join(cdProj, "sub"))
       mkdirSync(join(cdProj, ".git"))
       writeFileSync(join(cdProj, "afile.txt"), "x")
+      // home ist tmpdir(), nicht cdProj: waere home = cdProj, wuerde der
+      // P1-06-Filter (isBroadWriteRoot) Basis = Home die Wurzel nehmen und
+      // cdProj aus den vertrauten Wurzeln entfernen.
       const cdOpts = { base: cdProj, temp: cdProj, roots: [cdProj], home: tmpdir() }
       const cdMissing = evaluate(`cd "${cdOutside}"\nforeach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${join(cdProj, "missing-dir")}"\n  Set-Content -LiteralPath "x.txt" "v"\n}`, cdOpts)
       const cdExisting = evaluate(`cd "${cdOutside}"\nforeach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${join(cdProj, "sub")}"\n  Set-Content -LiteralPath "x.txt" "v"\n}`, cdOpts)
