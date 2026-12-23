@@ -2601,6 +2601,33 @@ function deniedRoots(base, opts) {
   return denied
 }
 
+// Vertrauenswürdige Schreibwurzeln (P1-06, 23.12.2026): Das Home-Verzeichnis
+// und ein Laufwerks-/Dateisystem-Root gelten nie automatisch als Projekt-
+// ordner, auch wenn eine Sitzung direkt dort startet. Eine Wurzel, die das
+// Home-Verzeichnis ist oder es enthält (Vorfahrer), wird deshalb aus den
+// vertrauten Wurzeln entfernt; der Temp-Ordner bleibt unberührt. Projektordner
+// unterhalb des Home-Verzeichnisses bleiben vertrauenswürdig.
+function isBroadWriteRoot(root, opts) {
+  if (!root) return true
+  if (root === "" || /^[a-z]:$/.test(root) || root === "\\") return true
+  if (opts.home) {
+    const homeLogical = resolveTarget(opts.home, opts, null, new Map())
+    const home = homeLogical ? physicalPath(homeLogical) : null
+    if (home && (root === home || home.startsWith(`${root}\\`))) return true
+  }
+  return false
+}
+
+function trustedWriteRoots(opts) {
+  return [...(opts.roots ?? []), opts.base]
+    .filter(Boolean)
+    .map((root) => resolveTarget(root, opts, null, new Map()))
+    .filter(Boolean)
+    .map((root) => physicalPath(root))
+    .filter(Boolean)
+    .filter((root) => !isBroadWriteRoot(root, opts))
+}
+
 // Ziele, die die Schreibfreigabe nicht mitdeckt (Nutzerentscheid 18.11.2026).
 // Hooks, CI-Workflows und die Konfiguration des Guards entscheiden ueber
 // spaetere Pruefungen mit; eine Aenderung dort bleibt deshalb Rueckfrage. Der
@@ -3000,12 +3027,7 @@ function scopeWrites(statements, options) {
   const base = logicalBase ? physicalPath(logicalBase) : null
   if (!base) return { ok: false, reason: "Arbeitsordner unbekannt" }
 
-  const roots = [...(opts.roots ?? []), opts.base]
-    .filter(Boolean)
-    .map((root) => resolveTarget(root, opts, null, emptyVars))
-    .filter(Boolean)
-    .map((root) => physicalPath(root))
-    .filter(Boolean)
+  const roots = trustedWriteRoots(opts)
   if (!roots.length) return { ok: false, reason: "keine vertrauten Ordner" }
 
   const denied = deniedRoots(base, opts).map((root) => physicalPath(root)).filter(Boolean)
@@ -3227,12 +3249,7 @@ export function scopeEdit(resources, options = {}) {
   const base = logicalBase ? physicalPath(logicalBase) : null
   if (!base) return { decision: "ask", reason: "Arbeitsordner unbekannt" }
 
-  const roots = [...(opts.roots ?? []), opts.base]
-    .filter(Boolean)
-    .map((root) => resolveTarget(root, opts, null, emptyVars))
-    .filter(Boolean)
-    .map((root) => physicalPath(root))
-    .filter(Boolean)
+  const roots = trustedWriteRoots(opts)
   if (!roots.length) return { decision: "ask", reason: "keine vertrauten Ordner" }
 
   const denied = deniedRoots(base, opts).map((root) => physicalPath(root)).filter(Boolean)

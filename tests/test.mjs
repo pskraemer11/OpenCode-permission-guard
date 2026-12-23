@@ -913,6 +913,30 @@ const docTools = [
 
 run(base, undefined, "ohne Projektbezug")
 run(scoped, options, "mit Projektbezug")
+
+// P1-06 (23.12.2026): Home/Root nie automatisch Schreibwurzel.
+const p1HomeRootChecks = []
+{
+  const tempRoot = "C:\\Users\\u\\AppData\\Local\\Temp\\opencode"
+  const homeOpts = { base: "C:\\Users\\u", roots: ["C:\\Users\\u", tempRoot], home: "C:\\Users\\u", temp: "C:\\Users\\u\\AppData\\Local\\Temp" }
+  const rootOpts = { base: "C:\\", roots: ["C:\\", tempRoot], home: "C:\\Users\\u", temp: "C:\\Users\\u\\AppData\\Local\\Temp" }
+  const ancestorOpts = { base: "C:\\Users", roots: ["C:\\Users", tempRoot], home: "C:\\Users\\u", temp: "C:\\Users\\u\\AppData\\Local\\Temp" }
+  p1HomeRootChecks.push(
+    ["P1-06 base=Home absolut deny", evaluate('Set-Content -LiteralPath "C:\\Users\\u\\out.txt" -Value "x"', homeOpts).decision === "deny"],
+    ["P1-06 base=Home relativ deny", evaluate('Set-Content -LiteralPath "out.txt" -Value "x"', homeOpts).decision === "deny"],
+    ["P1-06 base=Root C:\\ deny", evaluate('Set-Content -LiteralPath "C:\\out.txt" -Value "x"', rootOpts).decision === "deny"],
+    ["P1-06 base=Root Home-Ziel deny", evaluate('Set-Content -LiteralPath "C:\\Users\\u\\out.txt" -Value "x"', rootOpts).decision === "deny"],
+    ["P1-06 base=Home-Vorfahre deny", evaluate('Set-Content -LiteralPath "C:\\Users\\u\\out.txt" -Value "x"', ancestorOpts).decision === "deny"],
+    ["P1-06 Projektordner bleibt allow", evaluate('Set-Content -LiteralPath "C:\\p\\out.txt" -Value "x"', options).decision === "allow"],
+    ["P1-06 scopeEdit base=Home deny", scopeEdit(["C:\\Users\\u\\x.md"], homeOpts).decision === "deny"],
+    ["P1-06 scopeEdit base=Root deny", scopeEdit(["C:\\out.md"], rootOpts).decision === "deny"],
+  )
+}
+for (const [name, ok] of p1HomeRootChecks) {
+  if (!ok) failed++
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
+}
+console.log("-- P1-06: Home/Root keine Schreibwurzel\n")
 run(gitGuardrails, options, "Git-Guardrails: Ist-Stand")
 run(cli, undefined, "CLI-Allowlists")
 run(helpVersion, undefined, "Hilfe und Version")
@@ -2942,12 +2966,13 @@ round2Checks.push(["Shell-Anfrage enthaelt Projekt- und Temp-Ordner", shellReq.s
     benchMod.benchCasesPresent([]) === false && benchMod.benchCasesPresent([{}]) === true && benchMod.benchCasesPresent(undefined) === false,
   ])
   // $HOME-Nichtliteral-Zuweisung darf nicht auf opts.home zurueckfallen
-  // (unterscheidend: home liegt hier unter dem Projekt, ohne Sentinel
-  // waere das Ziel erlaubt).
+  // (unterscheidend: $HOME zeigt hier auf den Projekt-Elternordner, das
+  // Ziel liegt im vertrauten Unterprojekt; ohne Sentinel waere es erlaubt.
+  // Seit P1-06 ist base ein Unterordner, home selbst keine Schreibwurzel.)
   {
-    const homeOpts = { base: "C:/proj", temp: "C:/proj/temp", roots: ["C:/proj"], home: "C:/proj" }
-    const homeFallback = evaluate('$HOME = $unknown\nSet-Content -LiteralPath "$HOME\\x.txt" "x"', homeOpts)
-    const homeOk = evaluate('Set-Content -LiteralPath "$HOME\\x.txt" "x"', homeOpts)
+    const homeOpts = { base: "C:/proj/sub", temp: "C:/proj/temp", roots: ["C:/proj/sub"], home: "C:/proj" }
+    const homeFallback = evaluate('$HOME = $unknown\nSet-Content -LiteralPath "$HOME\\sub\\x.txt" "x"', homeOpts)
+    const homeOk = evaluate('Set-Content -LiteralPath "$HOME\\sub\\x.txt" "x"', homeOpts)
     round2Checks.push([
       "P1-04 $HOME: ohne Zuweisung erlaubt (Gegenprobe), mit $HOME=$unknown deny",
       homeOk.decision === "allow" && homeFallback.decision === "deny",
@@ -2968,7 +2993,7 @@ round2Checks.push(["Shell-Anfrage enthaelt Projekt- und Temp-Ordner", shellReq.s
       mkdirSync(join(cdProj, "sub"))
       mkdirSync(join(cdProj, ".git"))
       writeFileSync(join(cdProj, "afile.txt"), "x")
-      const cdOpts = { base: cdProj, temp: cdProj, roots: [cdProj], home: cdProj }
+      const cdOpts = { base: cdProj, temp: cdProj, roots: [cdProj], home: tmpdir() }
       const cdMissing = evaluate(`cd "${cdOutside}"\nforeach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${join(cdProj, "missing-dir")}"\n  Set-Content -LiteralPath "x.txt" "v"\n}`, cdOpts)
       const cdExisting = evaluate(`cd "${cdOutside}"\nforeach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${join(cdProj, "sub")}"\n  Set-Content -LiteralPath "x.txt" "v"\n}`, cdOpts)
       const cdFile = evaluate(`cd "${cdOutside}"\nforeach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${join(cdProj, "afile.txt")}"\n  Set-Content -LiteralPath "x.txt" "v"\n}`, cdOpts)
@@ -4981,6 +5006,6 @@ const total =
   mcpP1Checks.length +
   mcpActionChecks.length + mcpPromptChecks.length + mcpAnswerChecks.length + mcpReviewChecks.length +
   mcpArgIntentChecks.length + mcpExfilChecks.length + mcpUnresolvedChecks.length + localhostChecks.length + aclChecks.length + decisionsChecks.length + catalogChecks.length + round2Checks.length +
-  reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks
+  reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks + p1HomeRootChecks.length
 console.log(`${total - failed}/${total} bestanden`)
 process.exit(failed ? 1 : 0)
