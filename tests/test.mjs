@@ -993,6 +993,37 @@ for (const [name, ok] of p1EnvChecks) {
   console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
 }
 console.log("-- P1-08: Env-Provider dynamisch\n")
+
+// P1-03 (23.12.2026): deny gewinnt im Shell-Pfad in beiden Reihenfolgen (analog scopeEdit).
+const p1DenyOrderChecks = []
+{
+  const tempRoot = "C:\\Users\\u\\AppData\\Local\\Temp\\opencode"
+  const agentsOpts = { base: "C:\\Users\\u\\.agents", roots: ["C:\\Users\\u\\.agents", tempRoot], home: "C:\\Users\\u", temp: "C:\\Users\\u\\AppData\\Local\\Temp" }
+  const outside = 'Set-Content -LiteralPath "C:\\other\\b.txt" -Value "y"'
+  const insideAllow = 'Set-Content -LiteralPath "C:\\p\\a.txt" -Value "x"'
+  const githubAsk = 'Set-Content -LiteralPath "C:\\p\\.github\\workflows\\x.yml" -Value "x"'
+  p1DenyOrderChecks.push(
+    ["P1-03 askOnly(.github) vor deny -> deny", evaluate(`${githubAsk}\n${outside}`, options).decision === "deny"],
+    ["P1-03 deny vor askOnly(.github) -> deny", evaluate(`${outside}\n${githubAsk}`, options).decision === "deny"],
+    ["P1-03 allow vor deny -> deny", evaluate(`${insideAllow}\n${outside}`, options).decision === "deny"],
+    ["P1-03 deny vor allow -> deny", evaluate(`${outside}\n${insideAllow}`, options).decision === "deny"],
+    ["P1-03 Loesch-ask vor deny -> deny", evaluate(`Remove-Item -Recurse -Force "C:\\p\\build"\n${outside}`, options).decision === "deny"],
+    ["P1-03 deny vor Loesch-ask -> deny", evaluate(`${outside}\nRemove-Item -Recurse -Force "C:\\p\\build"`, options).decision === "deny"],
+    ["P1-03 Platzhalter-ask vor deny -> deny", evaluate(`Remove-Item "C:\\p\\*.tmp"\n${outside}`, options).decision === "deny"],
+    ["P1-03 deny vor Platzhalter-ask -> deny", evaluate(`${outside}\nRemove-Item "C:\\p\\*.tmp"`, options).decision === "deny"],
+    ["P1-03 Konfig-ask vor deny -> deny", evaluate(`Set-Content "C:\\p\\opencode.jsonc" "x"\n${outside}`, options).decision === "deny"],
+    ["P1-03 references-ask vor deny -> deny", evaluate(`Set-Content -LiteralPath "C:\\Users\\u\\.agents\\references\\x.md" -Value "x"\n${outside}`, agentsOpts).decision === "deny"],
+    ["P1-03 askOnly vor unpruefbar -> deny", evaluate(`${githubAsk}\nSet-Content -LiteralPath $unknown "y"`, options).decision === "deny"],
+    ["P1-03 Platzhalter + Aussen-Ziel ein Befehl -> deny", evaluate('Copy-Item -Path "C:\\p\\*.tmp" -Destination "C:\\other\\b.txt"', options).decision === "deny"],
+    ["P1-03 reine allow-Faelle bleiben allow", evaluate(`${insideAllow}\nSet-Content -LiteralPath "C:\\p\\b.txt" -Value "y"`, options).decision === "allow"],
+    ["P1-03 reiner askOnly-Fall bleibt ask", evaluate(githubAsk, options).decision === "ask"],
+  )
+}
+for (const [name, ok] of p1DenyOrderChecks) {
+  if (!ok) failed++
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
+}
+console.log("-- P1-03: deny gewinnt im Shell-Pfad\n")
 run(gitGuardrails, options, "Git-Guardrails: Ist-Stand")
 run(cli, undefined, "CLI-Allowlists")
 run(helpVersion, undefined, "Hilfe und Version")
@@ -5062,6 +5093,6 @@ const total =
   mcpP1Checks.length +
   mcpActionChecks.length + mcpPromptChecks.length + mcpAnswerChecks.length + mcpReviewChecks.length +
   mcpArgIntentChecks.length + mcpExfilChecks.length + mcpUnresolvedChecks.length + localhostChecks.length + aclChecks.length + decisionsChecks.length + catalogChecks.length + round2Checks.length +
-  reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks + p1HomeRootChecks.length + p1RefsChecks.length + p1EnvChecks.length
+  reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks + p1HomeRootChecks.length + p1RefsChecks.length + p1EnvChecks.length + p1DenyOrderChecks.length
 console.log(`${total - failed}/${total} bestanden`)
 process.exit(failed ? 1 : 0)

@@ -3082,6 +3082,14 @@ function scopeWrites(statements, options) {
   const vars = new Map()
   let braceDepth = 0
   const loopStack = []
+  // P1-03 (23.12.2026): Ein ask-Grund einer frueheren Anweisung oder eines
+  // frueheren Ziels darf ein spaeteres deny nicht verdecken (analog
+  // scopeEdit: deny vor ask vor allow, reihenfolgeunabhaengig). Der erste
+  // ask-Grund wird gemerkt und die Pruefung laeuft weiter; deny-Gruende
+  // (ausserhalb des Projekts, geschuetzter Pfad, rekursiv auf,
+  // unpruefbar:) kehren weiterhin sofort zurueck und schlagen den
+  // gemerkten ask-Grund. Einzelurteile bleiben unveraendert.
+  let pendingAsk = null
 
   for (let si = 0; si < statements.length; si++) {
     const statement = statements[si]
@@ -3224,10 +3232,12 @@ function scopeWrites(statements, options) {
       const abs = logicalAbs ? physicalPath(logicalAbs) : null
       if (!abs) {
         // Platzhalter bleiben eine Rueckfrage; unaufloesbare Bindungen werden
-        // dagegen verweigert (Nutzerentscheid 10.11.2026).
+        // dagegen verweigert (Nutzerentscheid 10.11.2026). Der ask-Grund
+        // wird nur gemerkt (P1-03): ein deny-Grund eines anderen Ziels
+        // dieses Befehls oder einer spaeteren Anweisung behalt Vorrang.
         if (/[*?[\]]/.test(target)) {
-          if (deletion) return { ok: false, reason: `Loeschen: Platzhalter-Ziel: ${target}` }
-          return { ok: false, reason: `Ziel unklar: ${target.slice(0, 60)}` }
+          pendingAsk ??= deletion ? `Loeschen: Platzhalter-Ziel: ${target}` : `Ziel unklar: ${target.slice(0, 60)}`
+          continue
         }
         return { ok: false, reason: `unpruefbar: Pfad nicht bestimmbar: ${target.slice(0, 60)}` }
       }
@@ -3248,8 +3258,13 @@ function scopeWrites(statements, options) {
     for (const abs of resolved) {
       const askWhy = writeAskOnly(abs, base, opts)
       // Grund ohne Pfadwert, wie in scopeEdit: der Zielpfad steht nicht im
-      // Grund (P1-07, Konsistenz der beiden Wege).
-      if (askWhy) return { ok: false, reason: askWhy }
+      // Grund (P1-07, Konsistenz der beiden Wege). Nur merken (P1-03):
+      // die Rekursionspruefung unten und spaetere Anweisungen koennen noch
+      // ein deny liefern, das diesen ask-Grund schlaegt.
+      if (askWhy) {
+        pendingAsk ??= askWhy
+        break
+      }
     }
 
     const flags = deletionFlags(command)
@@ -3264,10 +3279,11 @@ function scopeWrites(statements, options) {
 
     if (deletion) {
       const why = deletionEscalation(statement, targets, flags)
-      if (why) return { ok: false, reason: `Loeschen: ${why}` }
+      if (why) pendingAsk ??= `Loeschen: ${why}`
     }
   }
 
+  if (pendingAsk) return { ok: false, reason: pendingAsk }
   return { ok: true, reason: "Schreiben in vertrautem Ordner" }
 }
 
