@@ -1230,6 +1230,8 @@ function findSecrets(script) {
   // oben): berechnete Formen wie -join, [string]::Concat, -f-
   // Formatierung und Variablen-Fragmente ohne aufloesbare Literal-
   // Bindung werden nicht nachgebaut; sie bleiben wie bisher unbewertet.
+  // Dazu zaehlen auch $y=$x-Weitergabe, +=-Akkumulation und Interpolation
+  // in Fragmenten (der Shadow bindet nur direkte Literal-Zuweisungen).
   // Ein blosses Env: ohne Namen bleibt Rueckfrage. Nur SAFE_ENV-Namen
   // bleiben erlaubt. Statische deny-Muster der Host-Konfiguration bleiben
   // unberuehrt: der Guard liefert hier nur ask-Verdacht und lockert kein
