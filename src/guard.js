@@ -1209,6 +1209,81 @@ function findSecrets(script) {
     if (!SAFE_ENV.has(m[1].toUpperCase())) hits.push(`$env:${m[1]}`)
   }
   if (/Get-ChildItem\s+Env:/i.test(script) || /Get-ChildItem\s+-Path\s+Env:/i.test(script)) hits.push("Env:")
+  // Env-Provider in jeder Schreibweise (P1-08, 23.12.2026; Verkettungen
+  // mit Schnitt in Env:/Environment::, Reviewer-BLOCKER-1 23.12.2026): Die
+  // Drive-Form Env:NAME, +-Ketten aus String-Literalen und literal
+  // gebundenen Variablen (etwa 'E' + 'nv:FOO', 'Env' + ':FOO',
+  // 'Envir' + 'onment::FOO' oder $x = 'E' mit $x + 'nv:FOO') und die
+  // providervollqualifizierte Form Environment::NAME werden unabhaengig
+  // vom Cmdlet erkannt (Get-Item/Get-Content/Get-ItemProperty/
+  // Get-ChildItem, auch ueber -Path/-LiteralPath und Join-Path). Dazu
+  // laeuft ein Shadow-Durchlauf in Textreihenfolge: reine Literal-
+  // Zuweisungen werden wie in updateVarMap gebunden (Backtick- und
+  // Interpolationswerte loeschen die Bindung), vollstaendig aufloesbare
+  // +-Ketten werden zu einem vereinten Text zusammengefuehrt und mit
+  // derselben env:/Environment::-Pruefung inkl. SAFE_ENV-Ausnahmen
+  // bewertet. Aufloesbare Ketten werden im maskierten Text leer ersetzt,
+  // damit die direkte Erkennung keine Leernamen-Treffer liefert
+  // ('Env:' + 'TEMP' bleibt so erlaubt); nicht aufloesbare Ketten bleiben
+  // unmaskiert und fallen in die bisherige Erkennung zurueck.
+  // Statische Grenze (dokumentiert, analog Call-Operator/Dot-Sourcing
+  // oben): berechnete Formen wie -join, [string]::Concat, -f-
+  // Formatierung und Variablen-Fragmente ohne aufloesbare Literal-
+  // Bindung werden nicht nachgebaut; sie bleiben wie bisher unbewertet.
+  // Dazu zaehlen auch $y=$x-Weitergabe, +=-Akkumulation und Interpolation
+  // in Fragmenten (der Shadow bindet nur direkte Literal-Zuweisungen).
+  // Ein blosses Env: ohne Namen bleibt Rueckfrage. Nur SAFE_ENV-Namen
+  // bleiben erlaubt. Statische deny-Muster der Host-Konfiguration bleiben
+  // unberuehrt: der Guard liefert hier nur ask-Verdacht und lockert kein
+  // deny.
+  const envVarBindings = new Map()
+  const joinedEnvTexts = []
+  const envChainRe =
+    /\$(\w+)\s*=\s*(?:'([^'\r\n]*)'|"([^"\r\n]*)")(?!\s*\+)|(?:'[^'\r\n]*'|"[^"\r\n]*"|\$\{?\w+\}?)(?:\s*\+\s*(?:'[^'\r\n]*'|"[^"\r\n]*"|\$\{?\w+\}?))+/g
+  const envConcatMasked = script.replace(envChainRe, (m, assignName, singleValue, doubleValue) => {
+    if (assignName !== undefined) {
+      const value = singleValue ?? doubleValue ?? ""
+      if (value.includes("`") || value.includes("$")) envVarBindings.delete(assignName.toLowerCase())
+      else envVarBindings.set(assignName.toLowerCase(), value)
+      return m
+    }
+    const parts = []
+    for (const part of m.matchAll(/'([^'\r\n]*)'|"([^"\r\n]*)"|\$\{?(\w+)\}?/g)) {
+      const literal = part[1] ?? part[2]
+      if (literal !== undefined) {
+        if (literal.includes("`")) return m
+        parts.push(literal)
+      } else {
+        const bound = envVarBindings.get(part[3].toLowerCase())
+        if (bound === undefined) return m
+        parts.push(bound)
+      }
+    }
+    joinedEnvTexts.push(parts.join(""))
+    return " ".repeat(m.length)
+  })
+  for (const m of envConcatMasked.matchAll(/\benv:([A-Za-z_][\w]*)?/gi)) {
+    if (!m[1] || !SAFE_ENV.has(m[1].toUpperCase())) hits.push("Env:")
+  }
+  for (const joined of joinedEnvTexts) {
+    for (const m of joined.matchAll(/\benv:([A-Za-z_][\w]*)?/gi)) {
+      if (!m[1] || !SAFE_ENV.has(m[1].toUpperCase())) hits.push("Env:")
+    }
+    for (const m of joined.matchAll(/Environment::([A-Za-z_][\w]*)?/gi)) {
+      if (!m[1] || !SAFE_ENV.has(m[1].toUpperCase())) hits.push("Env:")
+    }
+  }
+  for (const m of script.matchAll(/Environment::([A-Za-z_][\w]*)?/gi)) {
+    if (!m[1] || !SAFE_ENV.has(m[1].toUpperCase())) hits.push("Env:")
+  }
+  // [Environment]::GetEnvironmentVariable('NAME'): literal nur mit
+  // SAFE_ENV-Namen erlaubt; variable oder zusammengesetzte Namen und die
+  // Pluralform (Liste aller Variablen) sind nicht beweisbar -> ask.
+  if (/GetEnvironmentVariables\s*\(/i.test(script)) hits.push("Env:")
+  for (const m of script.matchAll(/GetEnvironmentVariable\s*\(\s*(?:'([^']*)'|"([^"]*)"|([^\s,)\]]+))/gi)) {
+    const literal = m[1] ?? m[2]
+    if (literal === undefined || !SAFE_ENV.has(literal.trim().toUpperCase())) hits.push("Env:")
+  }
   // Begriffe nur auf dem maskierten Text: -replace-Operanden ausgenommen,
   // Originaltext bleibt fuer alle uebrigen Treffer massgeblich.
   if (SECRET_TERMS.test(maskReplaceOperands(script))) hits.push("Geheimnisbegriff")
@@ -2601,6 +2676,37 @@ function deniedRoots(base, opts) {
   return denied
 }
 
+// Vertrauenswürdige Schreibwurzeln (P1-06, 23.12.2026): Das Home-Verzeichnis
+// und ein Laufwerks-/Dateisystem-Root gelten nie automatisch als Projekt-
+// ordner, auch wenn eine Sitzung direkt dort startet. Eine Wurzel, die das
+// Home-Verzeichnis ist oder es enthält (Vorfahrer), wird deshalb aus den
+// vertrauten Wurzeln entfernt; der Temp-Ordner bleibt unberührt. Projektordner
+// unterhalb des Home-Verzeichnisses bleiben vertrauenswürdig.
+// Voraussetzung: opts.home ist Pflicht. Die Produktion setzt es immer in
+// src/index.js (guardOptions, home: os.homedir()); ohne home sind der
+// Home-Filter hier und der references-Schutz in writeAskOnly still aus
+// (beide Stellen pruefen "if (opts.home)").
+function isBroadWriteRoot(root, opts) {
+  if (!root) return true
+  if (root === "" || /^[a-z]:$/.test(root) || root === "\\") return true
+  if (opts.home) {
+    const homeLogical = resolveTarget(opts.home, opts, null, new Map())
+    const home = homeLogical ? physicalPath(homeLogical) : null
+    if (home && (root === home || home.startsWith(`${root}\\`))) return true
+  }
+  return false
+}
+
+function trustedWriteRoots(opts) {
+  return [...(opts.roots ?? []), opts.base]
+    .filter(Boolean)
+    .map((root) => resolveTarget(root, opts, null, new Map()))
+    .filter(Boolean)
+    .map((root) => physicalPath(root))
+    .filter(Boolean)
+    .filter((root) => !isBroadWriteRoot(root, opts))
+}
+
 // Ziele, die die Schreibfreigabe nicht mitdeckt (Nutzerentscheid 18.11.2026).
 // Hooks, CI-Workflows und die Konfiguration des Guards entscheiden ueber
 // spaetere Pruefungen mit; eine Aenderung dort bleibt deshalb Rueckfrage. Der
@@ -2613,7 +2719,22 @@ const ASK_ONLY_FILES = new Set(["shell-reviewer.config.json", "opencode.jsonc"])
 
 // Ein Ziel in einem dieser Ordner oder mit einem dieser Namen liefert den
 // Grund, sonst null. Pfade sind bereits normPath't (klein, ohne Endtrenner).
-function writeAskOnly(abs, base) {
+// Zusaetzlich gilt <home>/.agents/references/* unabhaengig von base als
+// Rueckfrage (P1-07, Zustandsblatt dieser Ablage gehoert nicht zum
+// vertrauten Projekt-Schreibraum, auch wenn die Sitzung in .agents oder
+// einem uebergeordneten Ordner laeuft). Voraussetzung wie bei
+// trustedWriteRoots: opts.home ist Pflicht (Produktion setzt es immer in
+// src/index.js guardOptions); ohne home ist dieser references-Schutz
+// still aus.
+function writeAskOnly(abs, base, opts = {}) {
+  if (opts.home) {
+    const homeLogical = resolveTarget(opts.home, opts, null, new Map())
+    const homePhys = homeLogical ? physicalPath(homeLogical) : null
+    if (homePhys) {
+      const refRoot = physicalPath(normPath(`${homePhys}\\.agents\\references`))
+      if (refRoot && isUnder(abs, refRoot)) return "geschuetzte Ablage references"
+    }
+  }
   if (isUnder(abs, base)) {
     for (const part of abs.slice(base.length).split("\\")) {
       if (ASK_ONLY_DIRS.has(part)) return `geschuetzte Ablage ${part}`
@@ -3000,12 +3121,7 @@ function scopeWrites(statements, options) {
   const base = logicalBase ? physicalPath(logicalBase) : null
   if (!base) return { ok: false, reason: "Arbeitsordner unbekannt" }
 
-  const roots = [...(opts.roots ?? []), opts.base]
-    .filter(Boolean)
-    .map((root) => resolveTarget(root, opts, null, emptyVars))
-    .filter(Boolean)
-    .map((root) => physicalPath(root))
-    .filter(Boolean)
+  const roots = trustedWriteRoots(opts)
   if (!roots.length) return { ok: false, reason: "keine vertrauten Ordner" }
 
   const denied = deniedRoots(base, opts).map((root) => physicalPath(root)).filter(Boolean)
@@ -3017,6 +3133,14 @@ function scopeWrites(statements, options) {
   const vars = new Map()
   let braceDepth = 0
   const loopStack = []
+  // P1-03 (23.12.2026): Ein ask-Grund einer frueheren Anweisung oder eines
+  // frueheren Ziels darf ein spaeteres deny nicht verdecken (analog
+  // scopeEdit: deny vor ask vor allow, reihenfolgeunabhaengig). Der erste
+  // ask-Grund wird gemerkt und die Pruefung laeuft weiter; deny-Gruende
+  // (ausserhalb des Projekts, geschuetzter Pfad, rekursiv auf,
+  // unpruefbar:) kehren weiterhin sofort zurueck und schlagen den
+  // gemerkten ask-Grund. Einzelurteile bleiben unveraendert.
+  let pendingAsk = null
 
   for (let si = 0; si < statements.length; si++) {
     const statement = statements[si]
@@ -3159,10 +3283,12 @@ function scopeWrites(statements, options) {
       const abs = logicalAbs ? physicalPath(logicalAbs) : null
       if (!abs) {
         // Platzhalter bleiben eine Rueckfrage; unaufloesbare Bindungen werden
-        // dagegen verweigert (Nutzerentscheid 10.11.2026).
+        // dagegen verweigert (Nutzerentscheid 10.11.2026). Der ask-Grund
+        // wird nur gemerkt (P1-03): ein deny-Grund eines anderen Ziels
+        // dieses Befehls oder einer spaeteren Anweisung behalt Vorrang.
         if (/[*?[\]]/.test(target)) {
-          if (deletion) return { ok: false, reason: `Loeschen: Platzhalter-Ziel: ${target}` }
-          return { ok: false, reason: `Ziel unklar: ${target.slice(0, 60)}` }
+          pendingAsk ??= deletion ? `Loeschen: Platzhalter-Ziel: ${target}` : `Ziel unklar: ${target.slice(0, 60)}`
+          continue
         }
         return { ok: false, reason: `unpruefbar: Pfad nicht bestimmbar: ${target.slice(0, 60)}` }
       }
@@ -3181,8 +3307,15 @@ function scopeWrites(statements, options) {
     // Workflows und die Konfiguration des Guards sind ausgenommen; sie bleiben
     // Rueckfrage (Nutzerentscheid 18.11.2026).
     for (const abs of resolved) {
-      const askWhy = writeAskOnly(abs, base)
-      if (askWhy) return { ok: false, reason: `${askWhy}: ${abs}` }
+      const askWhy = writeAskOnly(abs, base, opts)
+      // Grund ohne Pfadwert, wie in scopeEdit: der Zielpfad steht nicht im
+      // Grund (P1-07, Konsistenz der beiden Wege). Nur merken (P1-03):
+      // die Rekursionspruefung unten und spaetere Anweisungen koennen noch
+      // ein deny liefern, das diesen ask-Grund schlaegt.
+      if (askWhy) {
+        pendingAsk ??= askWhy
+        break
+      }
     }
 
     const flags = deletionFlags(command)
@@ -3197,10 +3330,11 @@ function scopeWrites(statements, options) {
 
     if (deletion) {
       const why = deletionEscalation(statement, targets, flags)
-      if (why) return { ok: false, reason: `Loeschen: ${why}` }
+      if (why) pendingAsk ??= `Loeschen: ${why}`
     }
   }
 
+  if (pendingAsk) return { ok: false, reason: pendingAsk }
   return { ok: true, reason: "Schreiben in vertrautem Ordner" }
 }
 
@@ -3227,12 +3361,7 @@ export function scopeEdit(resources, options = {}) {
   const base = logicalBase ? physicalPath(logicalBase) : null
   if (!base) return { decision: "ask", reason: "Arbeitsordner unbekannt" }
 
-  const roots = [...(opts.roots ?? []), opts.base]
-    .filter(Boolean)
-    .map((root) => resolveTarget(root, opts, null, emptyVars))
-    .filter(Boolean)
-    .map((root) => physicalPath(root))
-    .filter(Boolean)
+  const roots = trustedWriteRoots(opts)
   if (!roots.length) return { decision: "ask", reason: "keine vertrauten Ordner" }
 
   const denied = deniedRoots(base, opts).map((root) => physicalPath(root)).filter(Boolean)
@@ -3272,7 +3401,7 @@ export function scopeEdit(resources, options = {}) {
     // CI-Workflows und Guard-Konfiguration werden nicht ohne Nachfrage
     // geaendert. deny behält Vorrang, weil deny vor ask geprueft wird und
     // kein fruehes return die Reihenfolge der Ziele entscheiden lässt.
-    const askOnly = writeAskOnly(abs, base)
+    const askOnly = writeAskOnly(abs, base, opts)
     if (askOnly) ask ??= { decision: "ask", reason: askOnly }
   }
   if (deny) return deny

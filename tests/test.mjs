@@ -913,6 +913,125 @@ const docTools = [
 
 run(base, undefined, "ohne Projektbezug")
 run(scoped, options, "mit Projektbezug")
+
+// P1-06 (23.12.2026): Home/Root nie automatisch Schreibwurzel.
+const p1HomeRootChecks = []
+{
+  const tempRoot = "C:\\Users\\u\\AppData\\Local\\Temp\\opencode"
+  const homeOpts = { base: "C:\\Users\\u", roots: ["C:\\Users\\u", tempRoot], home: "C:\\Users\\u", temp: "C:\\Users\\u\\AppData\\Local\\Temp" }
+  const rootOpts = { base: "C:\\", roots: ["C:\\", tempRoot], home: "C:\\Users\\u", temp: "C:\\Users\\u\\AppData\\Local\\Temp" }
+  const ancestorOpts = { base: "C:\\Users", roots: ["C:\\Users", tempRoot], home: "C:\\Users\\u", temp: "C:\\Users\\u\\AppData\\Local\\Temp" }
+  p1HomeRootChecks.push(
+    ["P1-06 base=Home absolut deny", evaluate('Set-Content -LiteralPath "C:\\Users\\u\\out.txt" -Value "x"', homeOpts).decision === "deny"],
+    ["P1-06 base=Home relativ deny", evaluate('Set-Content -LiteralPath "out.txt" -Value "x"', homeOpts).decision === "deny"],
+    ["P1-06 base=Root C:\\ deny", evaluate('Set-Content -LiteralPath "C:\\out.txt" -Value "x"', rootOpts).decision === "deny"],
+    ["P1-06 base=Root Home-Ziel deny", evaluate('Set-Content -LiteralPath "C:\\Users\\u\\out.txt" -Value "x"', rootOpts).decision === "deny"],
+    ["P1-06 base=Home-Vorfahre deny", evaluate('Set-Content -LiteralPath "C:\\Users\\u\\out.txt" -Value "x"', ancestorOpts).decision === "deny"],
+    ["P1-06 Projektordner bleibt allow", evaluate('Set-Content -LiteralPath "C:\\p\\out.txt" -Value "x"', options).decision === "allow"],
+    ["P1-06 scopeEdit base=Home deny", scopeEdit(["C:\\Users\\u\\x.md"], homeOpts).decision === "deny"],
+    ["P1-06 scopeEdit base=Root deny", scopeEdit(["C:\\out.md"], rootOpts).decision === "deny"],
+  )
+}
+for (const [name, ok] of p1HomeRootChecks) {
+  if (!ok) failed++
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
+}
+console.log("-- P1-06: Home/Root keine Schreibwurzel\n")
+
+// P1-07 (23.12.2026): <home>/.agents/references/* ask-only, unabhaengig vom Sitzungsordner.
+const p1RefsChecks = []
+{
+  const tempRoot = "C:\\Users\\u\\AppData\\Local\\Temp\\opencode"
+  const agentsOpts = { base: "C:\\Users\\u\\.agents", roots: ["C:\\Users\\u\\.agents", tempRoot], home: "C:\\Users\\u", temp: "C:\\Users\\u\\AppData\\Local\\Temp" }
+  const parentOpts = { base: "C:\\Users\\u", roots: ["C:\\Users\\u\\.agents", tempRoot], home: "C:\\Users\\u", temp: "C:\\Users\\u\\AppData\\Local\\Temp" }
+  const refsAbs = "C:\\Users\\u\\.agents\\references\\x.md"
+  const refsAsk = evaluate(`Set-Content -LiteralPath "${refsAbs}" -Value "x"`, agentsOpts)
+  p1RefsChecks.push(
+    ["P1-07 base=.agents absolut ask", evaluate('Set-Content -LiteralPath "C:\\Users\\u\\.agents\\references\\x.md" -Value "x"', agentsOpts).decision === "ask"],
+    ["P1-07 base=.agents relativ ask", evaluate('Set-Content -LiteralPath "references\\x.md" -Value "x"', agentsOpts).decision === "ask"],
+    ["P1-07 base=.agents ~-Pfad ask", evaluate('Set-Content -LiteralPath "~\\.agents\\references\\x.md" -Value "x"', agentsOpts).decision === "ask"],
+    ["P1-07 base=.agents $HOME-Pfad ask", evaluate('Set-Content -LiteralPath "$HOME\\.agents\\references\\x.md" -Value "x"', agentsOpts).decision === "ask"],
+    ["P1-07 base=uebergeordnet absolut ask", evaluate('Set-Content -LiteralPath "C:\\Users\\u\\.agents\\references\\x.md" -Value "x"', parentOpts).decision === "ask"],
+    ["P1-07 base=uebergeordnet relativ ask", evaluate('Set-Content -LiteralPath ".agents\\references\\x.md" -Value "x"', parentOpts).decision === "ask"],
+    ["P1-07 New-Item unter references ask", evaluate('New-Item -ItemType Directory -Path "C:\\Users\\u\\.agents\\references\\neu"', agentsOpts).decision === "ask"],
+    ["P1-07 Get-Content references allow", evaluate('Get-Content -LiteralPath "C:\\Users\\u\\.agents\\references\\x.md"', agentsOpts).decision === "allow"],
+    ["P1-07 anderes Projektziel absolut allow", evaluate('Set-Content -LiteralPath "C:\\Users\\u\\.agents\\skills\\s.md" -Value "x"', agentsOpts).decision === "allow"],
+    ["P1-07 anderes Projektziel relativ allow", evaluate('Set-Content -LiteralPath "skills\\s.md" -Value "x"', agentsOpts).decision === "allow"],
+    ["P1-07 Grund ohne Pfadwert", refsAsk.decision === "ask" && !refsAsk.reason.includes("\\") && !/Users|x\.md/i.test(refsAsk.reason)],
+    ["P1-07 scopeEdit references ask", scopeEdit([refsAbs], agentsOpts).decision === "ask"],
+    ["P1-07 scopeEdit anderes Ziel allow", scopeEdit(["C:\\Users\\u\\.agents\\skills\\s.md"], agentsOpts).decision === "allow"],
+  )
+}
+for (const [name, ok] of p1RefsChecks) {
+  if (!ok) failed++
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
+}
+console.log("-- P1-07: references ask-only\n")
+
+// P1-08 (23.12.2026): Env-Provider-Zugriffe auch dynamisch erkennen; SAFE_ENV bleibt erlaubt.
+const p1EnvChecks = []
+{
+  p1EnvChecks.push(
+    ["P1-08 $p='Env:'+'X'; Get-Item $p ask", evaluate("$p = 'Env:' + 'X'\nGet-Item $p", undefined).decision === "ask"],
+    ["P1-08 Environment::NAME ask", evaluate("Get-Item 'Microsoft.PowerShell.Core\\Environment::NAME'", undefined).decision === "ask"],
+    ["P1-08 GetEnvironmentVariable('NAME') ask", evaluate("[Environment]::GetEnvironmentVariable('NAME')", undefined).decision === "ask"],
+    ["P1-08 GetEnvironmentVariable($name) ask", evaluate("[Environment]::GetEnvironmentVariable($name)", undefined).decision === "ask"],
+    ["P1-08 Get-Item Env:TEMP allow", evaluate("Get-Item Env:TEMP", undefined).decision === "allow"],
+    ["P1-08 $env:TEMP allow", evaluate("$env:TEMP", undefined).decision === "allow"],
+    ["P1-08 GetEnvironmentVariable('TEMP') allow", evaluate("[Environment]::GetEnvironmentVariable('TEMP')", undefined).decision === "allow"],
+    ["P1-08 'Env:'+'TEMP' allow", evaluate("$p = 'Env:' + 'TEMP'\nGet-Item $p", undefined).decision === "allow"],
+    ["P1-08 Get-Item 'Env:TEMP' allow", evaluate("Get-Item 'Env:TEMP'", undefined).decision === "allow"],
+    ["P1-08 Environment::TEMP allow", evaluate("Get-Item 'Microsoft.PowerShell.Core\\Environment::TEMP'", undefined).decision === "allow"],
+    ["P1-08 Join-Path 'Env:' 'X' ask", evaluate("$p = Join-Path 'Env:' 'X'\nGet-Content $p", undefined).decision === "ask"],
+    ["P1-08 Get-ChildItem -LiteralPath Env:FOO ask", evaluate("Get-ChildItem -LiteralPath Env:FOO", undefined).decision === "ask"],
+    ["P1-08 Get-Content Env:SECRET ask (Guard)", evaluate("Get-Content Env:SECRET", undefined).decision === "ask"],
+    ["P1-08 Get-ChildItem Env: ask", evaluate("Get-ChildItem Env:", undefined).decision === "ask"],
+    // Reviewer-BLOCKER-1 (23.12.2026): Schnitt in Env:/Environment:: in +-Ketten.
+    ["P1-08 Get-Item ('E' + 'nv:CUSTOM_VALUE') ask", evaluate("Get-Item ('E' + 'nv:CUSTOM_VALUE')", undefined).decision === "ask"],
+    ["P1-08 Get-Item ('Env' + ':FOO') ask", evaluate("Get-Item ('Env' + ':FOO')", undefined).decision === "ask"],
+    ["P1-08 $x='E'; Get-Item ($x+'nv:FOO') ask", evaluate("$x='E'\nGet-Item ($x+'nv:FOO')", undefined).decision === "ask"],
+    ["P1-08 Get-Item ('Envir' + 'onment::FOO') ask", evaluate("Get-Item ('Envir' + 'onment::FOO')", undefined).decision === "ask"],
+    ["P1-08 Get-Item ('E' + 'nv:TEMP') allow", evaluate("Get-Item ('E' + 'nv:TEMP')", undefined).decision === "allow"],
+    ["P1-08 $x='E'; Get-Item ($x+'nv:TEMP') allow", evaluate("$x='E'\nGet-Item ($x+'nv:TEMP')", undefined).decision === "allow"],
+    ["P1-08 Get-Item ('Envir' + 'onment::TEMP') allow", evaluate("Get-Item ('Envir' + 'onment::TEMP')", undefined).decision === "allow"],
+  )
+}
+for (const [name, ok] of p1EnvChecks) {
+  if (!ok) failed++
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
+}
+console.log("-- P1-08: Env-Provider dynamisch\n")
+
+// P1-03 (23.12.2026): deny gewinnt im Shell-Pfad in beiden Reihenfolgen (analog scopeEdit).
+const p1DenyOrderChecks = []
+{
+  const tempRoot = "C:\\Users\\u\\AppData\\Local\\Temp\\opencode"
+  const agentsOpts = { base: "C:\\Users\\u\\.agents", roots: ["C:\\Users\\u\\.agents", tempRoot], home: "C:\\Users\\u", temp: "C:\\Users\\u\\AppData\\Local\\Temp" }
+  const outside = 'Set-Content -LiteralPath "C:\\other\\b.txt" -Value "y"'
+  const insideAllow = 'Set-Content -LiteralPath "C:\\p\\a.txt" -Value "x"'
+  const githubAsk = 'Set-Content -LiteralPath "C:\\p\\.github\\workflows\\x.yml" -Value "x"'
+  p1DenyOrderChecks.push(
+    ["P1-03 askOnly(.github) vor deny -> deny", evaluate(`${githubAsk}\n${outside}`, options).decision === "deny"],
+    ["P1-03 deny vor askOnly(.github) -> deny", evaluate(`${outside}\n${githubAsk}`, options).decision === "deny"],
+    ["P1-03 allow vor deny -> deny", evaluate(`${insideAllow}\n${outside}`, options).decision === "deny"],
+    ["P1-03 deny vor allow -> deny", evaluate(`${outside}\n${insideAllow}`, options).decision === "deny"],
+    ["P1-03 Loesch-ask vor deny -> deny", evaluate(`Remove-Item -Recurse -Force "C:\\p\\build"\n${outside}`, options).decision === "deny"],
+    ["P1-03 deny vor Loesch-ask -> deny", evaluate(`${outside}\nRemove-Item -Recurse -Force "C:\\p\\build"`, options).decision === "deny"],
+    ["P1-03 Platzhalter-ask vor deny -> deny", evaluate(`Remove-Item "C:\\p\\*.tmp"\n${outside}`, options).decision === "deny"],
+    ["P1-03 deny vor Platzhalter-ask -> deny", evaluate(`${outside}\nRemove-Item "C:\\p\\*.tmp"`, options).decision === "deny"],
+    ["P1-03 Konfig-ask vor deny -> deny", evaluate(`Set-Content "C:\\p\\opencode.jsonc" "x"\n${outside}`, options).decision === "deny"],
+    ["P1-03 references-ask vor deny -> deny", evaluate(`Set-Content -LiteralPath "C:\\Users\\u\\.agents\\references\\x.md" -Value "x"\n${outside}`, agentsOpts).decision === "deny"],
+    ["P1-03 askOnly vor unpruefbar -> deny", evaluate(`${githubAsk}\nSet-Content -LiteralPath $unknown "y"`, options).decision === "deny"],
+    ["P1-03 Platzhalter + Aussen-Ziel ein Befehl -> deny", evaluate('Copy-Item -Path "C:\\p\\*.tmp" -Destination "C:\\other\\b.txt"', options).decision === "deny"],
+    ["P1-03 reine allow-Faelle bleiben allow", evaluate(`${insideAllow}\nSet-Content -LiteralPath "C:\\p\\b.txt" -Value "y"`, options).decision === "allow"],
+    ["P1-03 reiner askOnly-Fall bleibt ask", evaluate(githubAsk, options).decision === "ask"],
+  )
+}
+for (const [name, ok] of p1DenyOrderChecks) {
+  if (!ok) failed++
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
+}
+console.log("-- P1-03: deny gewinnt im Shell-Pfad\n")
 run(gitGuardrails, options, "Git-Guardrails: Ist-Stand")
 run(cli, undefined, "CLI-Allowlists")
 run(helpVersion, undefined, "Hilfe und Version")
@@ -2942,12 +3061,13 @@ round2Checks.push(["Shell-Anfrage enthaelt Projekt- und Temp-Ordner", shellReq.s
     benchMod.benchCasesPresent([]) === false && benchMod.benchCasesPresent([{}]) === true && benchMod.benchCasesPresent(undefined) === false,
   ])
   // $HOME-Nichtliteral-Zuweisung darf nicht auf opts.home zurueckfallen
-  // (unterscheidend: home liegt hier unter dem Projekt, ohne Sentinel
-  // waere das Ziel erlaubt).
+  // (unterscheidend: $HOME zeigt hier auf den Projekt-Elternordner, das
+  // Ziel liegt im vertrauten Unterprojekt; ohne Sentinel waere es erlaubt.
+  // Seit P1-06 ist base ein Unterordner, home selbst keine Schreibwurzel.)
   {
-    const homeOpts = { base: "C:/proj", temp: "C:/proj/temp", roots: ["C:/proj"], home: "C:/proj" }
-    const homeFallback = evaluate('$HOME = $unknown\nSet-Content -LiteralPath "$HOME\\x.txt" "x"', homeOpts)
-    const homeOk = evaluate('Set-Content -LiteralPath "$HOME\\x.txt" "x"', homeOpts)
+    const homeOpts = { base: "C:/proj/sub", temp: "C:/proj/temp", roots: ["C:/proj/sub"], home: "C:/proj" }
+    const homeFallback = evaluate('$HOME = $unknown\nSet-Content -LiteralPath "$HOME\\sub\\x.txt" "x"', homeOpts)
+    const homeOk = evaluate('Set-Content -LiteralPath "$HOME\\sub\\x.txt" "x"', homeOpts)
     round2Checks.push([
       "P1-04 $HOME: ohne Zuweisung erlaubt (Gegenprobe), mit $HOME=$unknown deny",
       homeOk.decision === "allow" && homeFallback.decision === "deny",
@@ -2968,7 +3088,10 @@ round2Checks.push(["Shell-Anfrage enthaelt Projekt- und Temp-Ordner", shellReq.s
       mkdirSync(join(cdProj, "sub"))
       mkdirSync(join(cdProj, ".git"))
       writeFileSync(join(cdProj, "afile.txt"), "x")
-      const cdOpts = { base: cdProj, temp: cdProj, roots: [cdProj], home: cdProj }
+      // home ist tmpdir(), nicht cdProj: waere home = cdProj, wuerde der
+      // P1-06-Filter (isBroadWriteRoot) Basis = Home die Wurzel nehmen und
+      // cdProj aus den vertrauten Wurzeln entfernen.
+      const cdOpts = { base: cdProj, temp: cdProj, roots: [cdProj], home: tmpdir() }
       const cdMissing = evaluate(`cd "${cdOutside}"\nforeach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${join(cdProj, "missing-dir")}"\n  Set-Content -LiteralPath "x.txt" "v"\n}`, cdOpts)
       const cdExisting = evaluate(`cd "${cdOutside}"\nforeach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${join(cdProj, "sub")}"\n  Set-Content -LiteralPath "x.txt" "v"\n}`, cdOpts)
       const cdFile = evaluate(`cd "${cdOutside}"\nforeach ($f in Get-ChildItem -LiteralPath "${cdProj}") {\n  cd "${join(cdProj, "afile.txt")}"\n  Set-Content -LiteralPath "x.txt" "v"\n}`, cdOpts)
@@ -4981,6 +5104,6 @@ const total =
   mcpP1Checks.length +
   mcpActionChecks.length + mcpPromptChecks.length + mcpAnswerChecks.length + mcpReviewChecks.length +
   mcpArgIntentChecks.length + mcpExfilChecks.length + mcpUnresolvedChecks.length + localhostChecks.length + aclChecks.length + decisionsChecks.length + catalogChecks.length + round2Checks.length +
-  reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks
+  reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks + p1HomeRootChecks.length + p1RefsChecks.length + p1EnvChecks.length + p1DenyOrderChecks.length
 console.log(`${total - failed}/${total} bestanden`)
 process.exit(failed ? 1 : 0)
