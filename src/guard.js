@@ -1209,6 +1209,37 @@ function findSecrets(script) {
     if (!SAFE_ENV.has(m[1].toUpperCase())) hits.push(`$env:${m[1]}`)
   }
   if (/Get-ChildItem\s+Env:/i.test(script) || /Get-ChildItem\s+-Path\s+Env:/i.test(script)) hits.push("Env:")
+  // Env-Provider in jeder Schreibweise (P1-08, 23.12.2026): Die
+  // Drive-Form Env:NAME, die verkettete Form 'Env:' + 'NAME' und die
+  // providervollqualifizierte Form Environment::NAME werden unabhaengig
+  // vom Cmdlet erkannt (Get-Item/Get-Content/Get-ItemProperty/
+  // Get-ChildItem, auch ueber -Path/-LiteralPath und Join-Path); ein
+  // blosses Env: ohne Namen (Liste aller Variablen oder dynamisch
+  // zusammengesetzt, etwa ueber eine Variable) bleibt immer Rueckfrage.
+  // Nur SAFE_ENV-Namen bleiben erlaubt. Statische deny-Muster der
+  // Host-Konfiguration bleiben unberuehrt: der Guard liefert hier nur
+  // ask-Verdacht und lockert kein deny.
+  const envConcatMasked = script.replace(
+    /(['"])Env:\1\s*\+\s*(['"])([A-Za-z_][\w]*)\2/gi,
+    (m, _q1, _q2, name) => {
+      if (!SAFE_ENV.has(name.toUpperCase())) hits.push("Env:")
+      return " ".repeat(m.length)
+    },
+  )
+  for (const m of envConcatMasked.matchAll(/\benv:([A-Za-z_][\w]*)?/gi)) {
+    if (!m[1] || !SAFE_ENV.has(m[1].toUpperCase())) hits.push("Env:")
+  }
+  for (const m of script.matchAll(/Environment::([A-Za-z_][\w]*)?/gi)) {
+    if (!m[1] || !SAFE_ENV.has(m[1].toUpperCase())) hits.push("Env:")
+  }
+  // [Environment]::GetEnvironmentVariable('NAME'): literal nur mit
+  // SAFE_ENV-Namen erlaubt; variable oder zusammengesetzte Namen und die
+  // Pluralform (Liste aller Variablen) sind nicht beweisbar -> ask.
+  if (/GetEnvironmentVariables\s*\(/i.test(script)) hits.push("Env:")
+  for (const m of script.matchAll(/GetEnvironmentVariable\s*\(\s*(?:'([^']*)'|"([^"]*)"|([^\s,)\]]+))/gi)) {
+    const literal = m[1] ?? m[2]
+    if (literal === undefined || !SAFE_ENV.has(literal.trim().toUpperCase())) hits.push("Env:")
+  }
   // Begriffe nur auf dem maskierten Text: -replace-Operanden ausgenommen,
   // Originaltext bleibt fuer alle uebrigen Treffer massgeblich.
   if (SECRET_TERMS.test(maskReplaceOperands(script))) hits.push("Geheimnisbegriff")

@@ -967,6 +967,32 @@ for (const [name, ok] of p1RefsChecks) {
   console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
 }
 console.log("-- P1-07: references ask-only\n")
+
+// P1-08 (23.12.2026): Env-Provider-Zugriffe auch dynamisch erkennen; SAFE_ENV bleibt erlaubt.
+const p1EnvChecks = []
+{
+  p1EnvChecks.push(
+    ["P1-08 $p='Env:'+'X'; Get-Item $p ask", evaluate("$p = 'Env:' + 'X'\nGet-Item $p", undefined).decision === "ask"],
+    ["P1-08 Environment::NAME ask", evaluate("Get-Item 'Microsoft.PowerShell.Core\\Environment::NAME'", undefined).decision === "ask"],
+    ["P1-08 GetEnvironmentVariable('NAME') ask", evaluate("[Environment]::GetEnvironmentVariable('NAME')", undefined).decision === "ask"],
+    ["P1-08 GetEnvironmentVariable($name) ask", evaluate("[Environment]::GetEnvironmentVariable($name)", undefined).decision === "ask"],
+    ["P1-08 Get-Item Env:TEMP allow", evaluate("Get-Item Env:TEMP", undefined).decision === "allow"],
+    ["P1-08 $env:TEMP allow", evaluate("$env:TEMP", undefined).decision === "allow"],
+    ["P1-08 GetEnvironmentVariable('TEMP') allow", evaluate("[Environment]::GetEnvironmentVariable('TEMP')", undefined).decision === "allow"],
+    ["P1-08 'Env:'+'TEMP' allow", evaluate("$p = 'Env:' + 'TEMP'\nGet-Item $p", undefined).decision === "allow"],
+    ["P1-08 Get-Item 'Env:TEMP' allow", evaluate("Get-Item 'Env:TEMP'", undefined).decision === "allow"],
+    ["P1-08 Environment::TEMP allow", evaluate("Get-Item 'Microsoft.PowerShell.Core\\Environment::TEMP'", undefined).decision === "allow"],
+    ["P1-08 Join-Path 'Env:' 'X' ask", evaluate("$p = Join-Path 'Env:' 'X'\nGet-Content $p", undefined).decision === "ask"],
+    ["P1-08 Get-ChildItem -LiteralPath Env:FOO ask", evaluate("Get-ChildItem -LiteralPath Env:FOO", undefined).decision === "ask"],
+    ["P1-08 Get-Content Env:SECRET ask (Guard)", evaluate("Get-Content Env:SECRET", undefined).decision === "ask"],
+    ["P1-08 Get-ChildItem Env: ask", evaluate("Get-ChildItem Env:", undefined).decision === "ask"],
+  )
+}
+for (const [name, ok] of p1EnvChecks) {
+  if (!ok) failed++
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
+}
+console.log("-- P1-08: Env-Provider dynamisch\n")
 run(gitGuardrails, options, "Git-Guardrails: Ist-Stand")
 run(cli, undefined, "CLI-Allowlists")
 run(helpVersion, undefined, "Hilfe und Version")
@@ -5036,6 +5062,6 @@ const total =
   mcpP1Checks.length +
   mcpActionChecks.length + mcpPromptChecks.length + mcpAnswerChecks.length + mcpReviewChecks.length +
   mcpArgIntentChecks.length + mcpExfilChecks.length + mcpUnresolvedChecks.length + localhostChecks.length + aclChecks.length + decisionsChecks.length + catalogChecks.length + round2Checks.length +
-  reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks + p1HomeRootChecks.length + p1RefsChecks.length
+  reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks + p1HomeRootChecks.length + p1RefsChecks.length + p1EnvChecks.length
 console.log(`${total - failed}/${total} bestanden`)
 process.exit(failed ? 1 : 0)
