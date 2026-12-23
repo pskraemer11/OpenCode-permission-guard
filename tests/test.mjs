@@ -937,6 +937,36 @@ for (const [name, ok] of p1HomeRootChecks) {
   console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
 }
 console.log("-- P1-06: Home/Root keine Schreibwurzel\n")
+
+// P1-07 (23.12.2026): <home>/.agents/references/* ask-only, unabhaengig vom Sitzungsordner.
+const p1RefsChecks = []
+{
+  const tempRoot = "C:\\Users\\u\\AppData\\Local\\Temp\\opencode"
+  const agentsOpts = { base: "C:\\Users\\u\\.agents", roots: ["C:\\Users\\u\\.agents", tempRoot], home: "C:\\Users\\u", temp: "C:\\Users\\u\\AppData\\Local\\Temp" }
+  const parentOpts = { base: "C:\\Users\\u", roots: ["C:\\Users\\u\\.agents", tempRoot], home: "C:\\Users\\u", temp: "C:\\Users\\u\\AppData\\Local\\Temp" }
+  const refsAbs = "C:\\Users\\u\\.agents\\references\\x.md"
+  const refsAsk = evaluate(`Set-Content -LiteralPath "${refsAbs}" -Value "x"`, agentsOpts)
+  p1RefsChecks.push(
+    ["P1-07 base=.agents absolut ask", evaluate('Set-Content -LiteralPath "C:\\Users\\u\\.agents\\references\\x.md" -Value "x"', agentsOpts).decision === "ask"],
+    ["P1-07 base=.agents relativ ask", evaluate('Set-Content -LiteralPath "references\\x.md" -Value "x"', agentsOpts).decision === "ask"],
+    ["P1-07 base=.agents ~-Pfad ask", evaluate('Set-Content -LiteralPath "~\\.agents\\references\\x.md" -Value "x"', agentsOpts).decision === "ask"],
+    ["P1-07 base=.agents $HOME-Pfad ask", evaluate('Set-Content -LiteralPath "$HOME\\.agents\\references\\x.md" -Value "x"', agentsOpts).decision === "ask"],
+    ["P1-07 base=uebergeordnet absolut ask", evaluate('Set-Content -LiteralPath "C:\\Users\\u\\.agents\\references\\x.md" -Value "x"', parentOpts).decision === "ask"],
+    ["P1-07 base=uebergeordnet relativ ask", evaluate('Set-Content -LiteralPath ".agents\\references\\x.md" -Value "x"', parentOpts).decision === "ask"],
+    ["P1-07 New-Item unter references ask", evaluate('New-Item -ItemType Directory -Path "C:\\Users\\u\\.agents\\references\\neu"', agentsOpts).decision === "ask"],
+    ["P1-07 Get-Content references allow", evaluate('Get-Content -LiteralPath "C:\\Users\\u\\.agents\\references\\x.md"', agentsOpts).decision === "allow"],
+    ["P1-07 anderes Projektziel absolut allow", evaluate('Set-Content -LiteralPath "C:\\Users\\u\\.agents\\skills\\s.md" -Value "x"', agentsOpts).decision === "allow"],
+    ["P1-07 anderes Projektziel relativ allow", evaluate('Set-Content -LiteralPath "skills\\s.md" -Value "x"', agentsOpts).decision === "allow"],
+    ["P1-07 Grund ohne Pfadwert", refsAsk.decision === "ask" && !refsAsk.reason.includes("\\") && !/Users|x\.md/i.test(refsAsk.reason)],
+    ["P1-07 scopeEdit references ask", scopeEdit([refsAbs], agentsOpts).decision === "ask"],
+    ["P1-07 scopeEdit anderes Ziel allow", scopeEdit(["C:\\Users\\u\\.agents\\skills\\s.md"], agentsOpts).decision === "allow"],
+  )
+}
+for (const [name, ok] of p1RefsChecks) {
+  if (!ok) failed++
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
+}
+console.log("-- P1-07: references ask-only\n")
 run(gitGuardrails, options, "Git-Guardrails: Ist-Stand")
 run(cli, undefined, "CLI-Allowlists")
 run(helpVersion, undefined, "Hilfe und Version")
@@ -5006,6 +5036,6 @@ const total =
   mcpP1Checks.length +
   mcpActionChecks.length + mcpPromptChecks.length + mcpAnswerChecks.length + mcpReviewChecks.length +
   mcpArgIntentChecks.length + mcpExfilChecks.length + mcpUnresolvedChecks.length + localhostChecks.length + aclChecks.length + decisionsChecks.length + catalogChecks.length + round2Checks.length +
-  reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks + p1HomeRootChecks.length
+  reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks + p1HomeRootChecks.length + p1RefsChecks.length
 console.log(`${total - failed}/${total} bestanden`)
 process.exit(failed ? 1 : 0)

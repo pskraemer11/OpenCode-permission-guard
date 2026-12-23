@@ -2640,7 +2640,19 @@ const ASK_ONLY_FILES = new Set(["shell-reviewer.config.json", "opencode.jsonc"])
 
 // Ein Ziel in einem dieser Ordner oder mit einem dieser Namen liefert den
 // Grund, sonst null. Pfade sind bereits normPath't (klein, ohne Endtrenner).
-function writeAskOnly(abs, base) {
+// Zusaetzlich gilt <home>/.agents/references/* unabhaengig von base als
+// Rueckfrage (P1-07, Zustandsblatt dieser Ablage gehoert nicht zum
+// vertrauten Projekt-Schreibraum, auch wenn die Sitzung in .agents oder
+// einem uebergeordneten Ordner laeuft).
+function writeAskOnly(abs, base, opts = {}) {
+  if (opts.home) {
+    const homeLogical = resolveTarget(opts.home, opts, null, new Map())
+    const homePhys = homeLogical ? physicalPath(homeLogical) : null
+    if (homePhys) {
+      const refRoot = physicalPath(normPath(`${homePhys}\\.agents\\references`))
+      if (refRoot && isUnder(abs, refRoot)) return "geschuetzte Ablage references"
+    }
+  }
   if (isUnder(abs, base)) {
     for (const part of abs.slice(base.length).split("\\")) {
       if (ASK_ONLY_DIRS.has(part)) return `geschuetzte Ablage ${part}`
@@ -3203,8 +3215,10 @@ function scopeWrites(statements, options) {
     // Workflows und die Konfiguration des Guards sind ausgenommen; sie bleiben
     // Rueckfrage (Nutzerentscheid 18.11.2026).
     for (const abs of resolved) {
-      const askWhy = writeAskOnly(abs, base)
-      if (askWhy) return { ok: false, reason: `${askWhy}: ${abs}` }
+      const askWhy = writeAskOnly(abs, base, opts)
+      // Grund ohne Pfadwert, wie in scopeEdit: der Zielpfad steht nicht im
+      // Grund (P1-07, Konsistenz der beiden Wege).
+      if (askWhy) return { ok: false, reason: askWhy }
     }
 
     const flags = deletionFlags(command)
@@ -3289,7 +3303,7 @@ export function scopeEdit(resources, options = {}) {
     // CI-Workflows und Guard-Konfiguration werden nicht ohne Nachfrage
     // geaendert. deny behält Vorrang, weil deny vor ask geprueft wird und
     // kein fruehes return die Reihenfolge der Ziele entscheiden lässt.
-    const askOnly = writeAskOnly(abs, base)
+    const askOnly = writeAskOnly(abs, base, opts)
     if (askOnly) ask ??= { decision: "ask", reason: askOnly }
   }
   if (deny) return deny
