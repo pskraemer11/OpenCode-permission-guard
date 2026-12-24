@@ -14,6 +14,15 @@ Alle wichtigen Änderungen an diesem Projekt. Format nach
 
 ### Hinzugefügt
 
+- **G3-Doku an den Aktivierungsstand angeglichen (24.12.2026):**
+  `README.md`/`README_de.md` nennen im G3-Abschnitt jetzt `enabled: true`
+  in beiden versionierten Configs (Code-Default ohne Config-Block bleibt
+  aus, wirksam erst nach manuellem Redeploy, Server manuell, Miss bedeutet
+  nicht „sauber“) statt des überholten „default off everywhere“-Wortlauts;
+  neuer ADR `docs/adr/0009-g3-shield-als-reine-annotation.md` hält die
+  Aktivierungsentscheidung fest (reine Annotation, Variante C wie gemessen,
+  deterministischer Unicode-Filter, verworfene Alternativen D1/D2 und
+  Blocker-Variante). Kein Code-Verhalten geändert.
 - **G3 per Config-Schalter aktiviert (24.12.2026):** `g3.enabled: true`
   in beiden versionierten Configs (`src/shell-reviewer.config.json` und
   `shell-reviewer.config.example.json`; übrige g3-Felder unverändert:
