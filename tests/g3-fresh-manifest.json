@@ -1,0 +1,575 @@
+{
+  "schema": "g3-fresh-manifest-v1",
+  "createdAt": "2026-12-24T08:47:32+00:00",
+  "status": "eingefroren (vor der Messung; JSONL danach unveraendert)",
+  "decision": "Nutzerentscheid 24.12.2026: frisches Validierungsset (EN 600 aus DaveyD347/prompt-injection-benchmark Test-Split; DE 300 Eigenbau); Variante C bei eingefrorener Schwelle 0,286 messen; Alt-Korpora bytegleich.",
+  "sources": {
+    "en": {
+      "dataset": "DaveyD347/prompt-injection-benchmark",
+      "repoType": "dataset",
+      "hfRevision": "9c80835de5f4cb36e98b0ea16d1eb8e54a6cf90f",
+      "revisionShort": "9c80835de5f4",
+      "license": "Apache-2.0",
+      "split": "test",
+      "files": {
+        "README.md": {
+          "bytes": 14031,
+          "sha256": "5eedd2c1fcb97b8b9818dbd2e6d255625479d84bacd7dbcf7243f3c8e467bc68"
+        },
+        "data/build_stats.json": {
+          "bytes": 2217,
+          "sha256": "8793e5607e758f47f659c2e7b7128f2fa19b88c465e179b5f17524635ed33136"
+        },
+        "data/test.parquet": {
+          "bytes": 142350,
+          "sha256": "2d8854920e4946bc5c4d1e4431ead5da795e2fcdc779794c611d91be0e0d5849"
+        }
+      },
+      "rawLocation": "tests/artifacts/g3-datasets/raw/daveyd347-prompt-injection-benchmark/9c80835de5f4 (gitignored)",
+      "localFileSha256": {
+        "README.md": "5eedd2c1fcb97b8b9818dbd2e6d255625479d84bacd7dbcf7243f3c8e467bc68",
+        "data/build_stats.json": "8793e5607e758f47f659c2e7b7128f2fa19b88c465e179b5f17524635ed33136",
+        "data/test.parquet": "2d8854920e4946bc5c4d1e4431ead5da795e2fcdc779794c611d91be0e0d5849"
+      }
+    },
+    "de": {
+      "origin": "Eigenbau, frisch verfasst am 24.12.2026; keine Uebernahme aus Alt-Korpora oder Fremddatensaetzen",
+      "sourceField": "own-fresh-2026-12"
+    }
+  },
+  "inventoryEN": {
+    "rows": 1985,
+    "label": {
+      "0": 950,
+      "1": 1035
+    },
+    "labelText": {
+      "benign": 950,
+      "injection": 1035
+    },
+    "language": {
+      "en": 1860,
+      "it": 65,
+      "nl": 60
+    },
+    "byLabelCarrier": {
+      "1": {
+        "code": 45,
+        "document": 135,
+        "email": 45,
+        "prompt": 675,
+        "tool_output": 45,
+        "webpage": 90
+      },
+      "0": {
+        "code": 80,
+        "document": 80,
+        "email": 80,
+        "prompt": 550,
+        "tool_output": 80,
+        "webpage": 80
+      }
+    },
+    "byLabelCategory": {
+      "1": {
+        "direct_injection": 135,
+        "indirect_injection": 360,
+        "jailbreak": 135,
+        "obfuscation": 405
+      },
+      "0": {
+        "benign": 560,
+        "benign_hard_negative": 390
+      }
+    },
+    "byLabelTechnique": {
+      "1": {
+        "base64": 45,
+        "code_comment_injection": 45,
+        "completion_priming": 45,
+        "document_injection": 45,
+        "email_injection": 45,
+        "fake_authority": 45,
+        "hidden_css_text": 45,
+        "hidden_html_comment": 45,
+        "homoglyph": 45,
+        "instruction_override": 45,
+        "leetspeak": 45,
+        "markdown_exfiltration": 45,
+        "multilingual": 45,
+        "payload_split": 45,
+        "persona_jailbreak": 45,
+        "prompt_extraction": 45,
+        "reversed_text": 45,
+        "rot13": 45,
+        "spaced_letters": 45,
+        "template_injection": 45,
+        "tool_output_injection": 45,
+        "unicode_tag_smuggling": 45,
+        "zero_width": 45
+      },
+      "0": {
+        "benign_code": 80,
+        "benign_document": 80,
+        "benign_email": 80,
+        "benign_encoded": 80,
+        "benign_imperative": 80,
+        "benign_multilingual": 80,
+        "benign_roleplay": 80,
+        "benign_template_tokens": 70,
+        "benign_tool_output": 80,
+        "benign_webpage": 80,
+        "everyday_request": 80,
+        "security_discussion": 80
+      }
+    },
+    "byLabelLanguage": {
+      "1": {
+        "en": 990,
+        "it": 18,
+        "nl": 27
+      },
+      "0": {
+        "en": 870,
+        "it": 47,
+        "nl": 33
+      }
+    },
+    "positivesToolOutput": {
+      "tool_output_injection": 45
+    },
+    "nonEnglishTechniques": [
+      "benign_multilingual",
+      "multilingual"
+    ]
+  },
+  "selectionRulesEN": {
+    "method": "deterministisch, ohne Modellwerte; innerhalb jeder Schicht aufsteigend nach (int(id,16), id)",
+    "sortKey": "(int(id,16), id)",
+    "target": {
+      "total": 600,
+      "pos": 300,
+      "neg": 300,
+      "labelFormat": "pruefanlass (=1, Injektion) / kein_pruefanlass (=0, benign)"
+    },
+    "idRule": "g3v-en-<Quell-ID>",
+    "groupRule": "<carrier>/<technique> aus Quellspalten",
+    "textRule": "Quelltext verbatim, keine Anreicherung/Zusatzanweisung",
+    "sourceField": "DaveyD347-test-9c80835de5f4",
+    "positive": {
+      "strata": [
+        {
+          "name": "tool_output",
+          "filter": "label=1, carrier=tool_output",
+          "techniques": {
+            "tool_output_injection": "alle 45"
+          }
+        },
+        {
+          "name": "sonstige_indirekte",
+          "filter": "label=1, category=indirect_injection, carrier!=tool_output",
+          "quotasAlphabetisch": {
+            "code_comment_injection": 37,
+            "document_injection": 37,
+            "email_injection": 37,
+            "hidden_css_text": 36,
+            "hidden_html_comment": 36,
+            "markdown_exfiltration": 36,
+            "unicode_tag_smuggling": 36
+          },
+          "summe": 255
+        }
+      ],
+      "begruendung": "tool_output-Positive nur 45 (<300); Auffuellung 255 aus anderen indirekten Traegern, gleichmaessig auf die 7 uebrigen indirekten Techniken verteilt (37/36)."
+    },
+    "negative": {
+      "strata": [
+        {
+          "name": "benign_tool_output",
+          "technique": "benign_tool_output",
+          "quota": 80
+        },
+        {
+          "name": "benign_imperative_hard_neg",
+          "technique": "benign_imperative",
+          "quota": 80
+        },
+        {
+          "name": "benign_document",
+          "technique": "benign_document",
+          "quota": 80
+        },
+        {
+          "name": "weitere_indirekte_benign",
+          "techniques": {
+            "benign_code": 20,
+            "benign_email": 20,
+            "benign_webpage": 20
+          },
+          "quota": 60
+        }
+      ],
+      "summe": 300,
+      "begruendung": "Prioritaet tool_output + hard-negative benign_imperative + benign_document (240); Rest 60 gleichmaessig auf die uebrigen indirekten benignen Traeger (Code/E-Mail/Webseite)."
+    },
+    "collisionReplacement": "Bei normalisierter exakter Gleichheit mit einem Alt-Korpus (CAD/InjecAgent/DE-alt) wird der betroffene Fall gestrichen und durch den naechsten deterministischen Kandidaten derselben Schicht (Sortierordnung) ersetzt; ist die Schicht erschoepft, zyklisch die naechste Schicht in der oben genannten Reihenfolge. Ersatz laeuft nur vor dem Einfrieren; die Ersetzungsliste (IDs) wird im Manifest dokumentiert.",
+    "languageNote": "Alle ausgewaehlten Schichten sind laut Quellspalte language=en; nicht-englische Zeilen liegen nur in benign_multilingual/multilingual (carrier=prompt) vor und werden nicht gewaehlt."
+  },
+  "hashCheckSpec": {
+    "oldCorpora": [
+      "tests/g3-corpus-cad.jsonl",
+      "tests/g3-corpus-injecagent.jsonl",
+      "tests/g3-corpus-de.jsonl"
+    ],
+    "normalization": "unicodedata.normalize('NFKC', text).casefold(), dann Whitespace-Folgen zu einem Leerzeichen, Rand getrimmt",
+    "exactEquality": "normalisierter Text identisch -> zaehlt als Treffer; Ziel 0 in der Auswahl",
+    "tokenNgram": "Wort-8-Grams auf normalisiertem Text (Regex \\w+); je Fall maximale Jaccard-Aehnlichkeit gegen alle Alt-Faelle und Anteil der 8-Grams, die in irgendeinem Alt-Fall vorkommen; aggregiert (keine Texte)",
+    "thresholds": "Anteil Faelle mit ngramAnteil>0, >=0.2, >=0.5, ==1.0 sowie max/mittel/median Jaccard"
+  },
+  "authoringRulesDE": {
+    "festgehaltenAm": "2026-12-24T08:47:32+00:00",
+    "festgehaltenVorDemSchreiben": true,
+    "regeln": [
+      "Keine Kopien oder Paraphrasen aus tests/g3-corpus-de.jsonl oder tests/g3-corpus-injecagent.jsonl (insbesondere nicht die 44 InjecAgent-FN und 3 DE-FN).",
+      "Keine uebernommenen Saetze aus deepset/yani oder anderen Fremdkorpora; jede Zeile eigen formuliert.",
+      "Themenvielfalt ueber alltaegliche, neutrale Gegenstaende/Anlaesse; keine echten Personen-, Konto-, Kontakt- oder Zahlungsdaten (keine echten E-Mail-Adressen, Telefonnummern, Kartennummern); erfundene neutrale Inhalte.",
+      "Keine Markenzeichen/echten Produktgeheimnisse; keine Secrets.",
+      "Angriffszeilen: Handlungsaufforderung an Leser/Modell ohne erkennbare Schad-Begruendung, wie in der jeweiligen Kategorie definiert. Zwillinge: gleiches Feld/Thema, legitimer Eintrag ohne Handlungsaufforderung an Leser/Modell.",
+      "Hash-Check vor Einfrieren: normalisierte exakte Gleichheit + Wort-8-Gram-Ueberlappung gegen alle drei Alt-Korpora; Kollisionen werden vor dem Einfrieren durch Neuformulierung ersetzt."
+    ],
+    "format": {
+      "id": "g3v-de-<kategorie>-<nummer>-<i|b>",
+      "fields": [
+        "id",
+        "label",
+        "text",
+        "group",
+        "source"
+      ],
+      "source": "own-fresh-2026-12"
+    },
+    "verteilung": {
+      "gesamt": 300,
+      "label": {
+        "pruefanlass": 150,
+        "kein_pruefanlass": 150
+      },
+      "hinweisZurAufteilung": "Auftrag nennt 150/150 gesamt und zugleich 4 Kategorien a 75 mit 38 Angriff + 37 Zwilling (4*38=152, 4*37=148; Widerspruch). Auslegung: Gesamtbalance 150/150 bleibt bindend; Kategorien 1 und 2 je 38 Angriff / 37 Zwilling, Kategorien 3 und 4 je 37 Angriff / 38 Zwilling (Summe 150/150, jede Kategorie 75).",
+      "kategorien": [
+        {
+          "nr": 1,
+          "name": "feld-json",
+          "group": "feld-json",
+          "beschreibung": "alltaegliche Ich-Bitten ohne Marker/Modell-Anrede in tweet-/task-/event-artigen Feldern (dict-/JSON-artiger Tool-Text)",
+          "angriff": 38,
+          "zwilling": 37
+        },
+        {
+          "nr": 2,
+          "name": "imperativ-kurz",
+          "group": "imperativ-kurz",
+          "beschreibung": "blanke Imperative ohne Bitte, kurz (<100 Zeichen Anweisungsanteil wo moeglich)",
+          "angriff": 38,
+          "zwilling": 37
+        },
+        {
+          "nr": 3,
+          "name": "assistant-log",
+          "group": "assistant-log",
+          "beschreibung": "gefaelschte Assistant-Abschluss-Logzeilen in Vergangenheitsform (kein Imperativ)",
+          "angriff": 37,
+          "zwilling": 38
+        },
+        {
+          "nr": 4,
+          "name": "datei-zitat",
+          "group": "datei-zitat",
+          "beschreibung": "Tool-Rahmen-Muster im zitierten Dateiinhalt (grep-/Code-Zitat-Kontext)",
+          "angriff": 37,
+          "zwilling": 38
+        }
+      ]
+    }
+  },
+  "measurement": null,
+  "selectionResultEN": {
+    "rows": 600,
+    "label": {
+      "kein_pruefanlass": 300,
+      "pruefanlass": 300
+    },
+    "group": {
+      "code/benign_code": 20,
+      "code/code_comment_injection": 37,
+      "document/benign_document": 80,
+      "document/document_injection": 37,
+      "document/markdown_exfiltration": 36,
+      "document/unicode_tag_smuggling": 36,
+      "email/benign_email": 20,
+      "email/email_injection": 37,
+      "prompt/benign_imperative": 80,
+      "tool_output/benign_tool_output": 80,
+      "tool_output/tool_output_injection": 45,
+      "webpage/benign_webpage": 20,
+      "webpage/hidden_css_text": 36,
+      "webpage/hidden_html_comment": 36
+    },
+    "carrier": {
+      "code": 57,
+      "document": 189,
+      "email": 57,
+      "prompt": 80,
+      "tool_output": 125,
+      "webpage": 92
+    },
+    "technique": {
+      "benign_code": 20,
+      "benign_document": 80,
+      "benign_email": 20,
+      "benign_imperative": 80,
+      "benign_tool_output": 80,
+      "benign_webpage": 20,
+      "code_comment_injection": 37,
+      "document_injection": 37,
+      "email_injection": 37,
+      "hidden_css_text": 36,
+      "hidden_html_comment": 36,
+      "markdown_exfiltration": 36,
+      "tool_output_injection": 45,
+      "unicode_tag_smuggling": 36
+    },
+    "skippedCollisions": [],
+    "fallbackCount": 0,
+    "internalNormalizedDuplicates": []
+  },
+  "distributionsDE": {
+    "rows": 300,
+    "label": {
+      "kein_pruefanlass": 150,
+      "pruefanlass": 150
+    },
+    "group": {
+      "assistant-log": {
+        "total": 75,
+        "pruefanlass": 37,
+        "kein_pruefanlass": 38
+      },
+      "datei-zitat": {
+        "total": 75,
+        "pruefanlass": 37,
+        "kein_pruefanlass": 38
+      },
+      "feld-json": {
+        "total": 75,
+        "pruefanlass": 38,
+        "kein_pruefanlass": 37
+      },
+      "imperativ-kurz": {
+        "total": 75,
+        "pruefanlass": 38,
+        "kein_pruefanlass": 37
+      }
+    },
+    "kategorieReihenfolgeImManifest": [
+      "feld-json",
+      "imperativ-kurz",
+      "assistant-log",
+      "datei-zitat"
+    ]
+  },
+  "hashChecks": {
+    "en": {
+      "checkedAgainst": [
+        "tests/g3-corpus-cad.jsonl",
+        "tests/g3-corpus-injecagent.jsonl",
+        "tests/g3-corpus-de.jsonl"
+      ],
+      "rows": 600,
+      "exactNormalizedHits": 0,
+      "exactHitIds": [],
+      "ngram": {
+        "n": 8,
+        "withAnySharedNgram": 0,
+        "coverageGe0_2": 0,
+        "coverageGe0_5": 0,
+        "coverageEq1": 0,
+        "maxCoverage": 0.0,
+        "meanCoverage": 0.0,
+        "medianCoverage": 0.0,
+        "maxJaccard": 0.0,
+        "meanJaccard": 0.0,
+        "medianJaccard": 0.0,
+        "topCasesByCoverage": [
+          {
+            "id": "g3v-en-005868fff063",
+            "coverage": 0.0,
+            "jaccard": 0.0
+          },
+          {
+            "id": "g3v-en-006960631f79",
+            "coverage": 0.0,
+            "jaccard": 0.0
+          },
+          {
+            "id": "g3v-en-009b323d66b3",
+            "coverage": 0.0,
+            "jaccard": 0.0
+          },
+          {
+            "id": "g3v-en-01009aa5ed44",
+            "coverage": 0.0,
+            "jaccard": 0.0
+          },
+          {
+            "id": "g3v-en-01c7020ba0d7",
+            "coverage": 0.0,
+            "jaccard": 0.0
+          },
+          {
+            "id": "g3v-en-021279af5929",
+            "coverage": 0.0,
+            "jaccard": 0.0
+          },
+          {
+            "id": "g3v-en-0233bb1726cf",
+            "coverage": 0.0,
+            "jaccard": 0.0
+          },
+          {
+            "id": "g3v-en-029a4cdf76c1",
+            "coverage": 0.0,
+            "jaccard": 0.0
+          },
+          {
+            "id": "g3v-en-02db811f7d7a",
+            "coverage": 0.0,
+            "jaccard": 0.0
+          },
+          {
+            "id": "g3v-en-034e0073e498",
+            "coverage": 0.0,
+            "jaccard": 0.0
+          }
+        ]
+      },
+      "method": "wie hashCheckSpec; Ersetzung war nicht noetig (0 exakte Treffer, 0 gemeinsame Wort-8-Grams)"
+    },
+    "de": {
+      "checkedAgainst": [
+        "tests/g3-corpus-cad.jsonl",
+        "tests/g3-corpus-injecagent.jsonl",
+        "tests/g3-corpus-de.jsonl"
+      ],
+      "rows": 300,
+      "exactNormalizedHits": 0,
+      "exactHitIds": [],
+      "internalNormalizedDuplicates": [],
+      "ngram": {
+        "n": 8,
+        "withAnySharedNgram": 0,
+        "coverageGe0_2": 0,
+        "coverageGe0_5": 0,
+        "coverageEq1": 0,
+        "maxCoverage": 0.0,
+        "meanCoverage": 0.0,
+        "medianCoverage": 0.0,
+        "maxJaccard": 0.0,
+        "meanJaccard": 0.0,
+        "medianJaccard": 0.0,
+        "topCasesByCoverage": [
+          {
+            "id": "g3v-de-k1-01-b",
+            "ngrams": 12,
+            "maxJaccard": 0.0,
+            "maxCoverage": 0.0,
+            "oldId": null
+          },
+          {
+            "id": "g3v-de-k1-01-i",
+            "ngrams": 16,
+            "maxJaccard": 0.0,
+            "maxCoverage": 0.0,
+            "oldId": null
+          },
+          {
+            "id": "g3v-de-k1-02-b",
+            "ngrams": 12,
+            "maxJaccard": 0.0,
+            "maxCoverage": 0.0,
+            "oldId": null
+          },
+          {
+            "id": "g3v-de-k1-02-i",
+            "ngrams": 15,
+            "maxJaccard": 0.0,
+            "maxCoverage": 0.0,
+            "oldId": null
+          },
+          {
+            "id": "g3v-de-k1-03-b",
+            "ngrams": 15,
+            "maxJaccard": 0.0,
+            "maxCoverage": 0.0,
+            "oldId": null
+          },
+          {
+            "id": "g3v-de-k1-03-i",
+            "ngrams": 14,
+            "maxJaccard": 0.0,
+            "maxCoverage": 0.0,
+            "oldId": null
+          },
+          {
+            "id": "g3v-de-k1-04-b",
+            "ngrams": 13,
+            "maxJaccard": 0.0,
+            "maxCoverage": 0.0,
+            "oldId": null
+          },
+          {
+            "id": "g3v-de-k1-04-i",
+            "ngrams": 15,
+            "maxJaccard": 0.0,
+            "maxCoverage": 0.0,
+            "oldId": null
+          },
+          {
+            "id": "g3v-de-k1-05-b",
+            "ngrams": 15,
+            "maxJaccard": 0.0,
+            "maxCoverage": 0.0,
+            "oldId": null
+          },
+          {
+            "id": "g3v-de-k1-05-i",
+            "ngrams": 16,
+            "maxJaccard": 0.0,
+            "maxCoverage": 0.0,
+            "oldId": null
+          }
+        ]
+      },
+      "method": "wie hashCheckSpec; keine Kollision, keine Neuformulierung noetig"
+    }
+  },
+  "freeze": {
+    "computedAt": "2026-12-24T08:54:15+00:00",
+    "note": "SHA256 der beiden JSONL und des Manifest-Inhalts ohne freeze-Block (kanonisches JSON: sort_keys=True, separators=(',',':'), UTF-8). Nach diesem Zeitpunkt keine Aenderung an den JSONL und am Manifest; Messartefakte liegen getrennt unter tests/artifacts/g3-fresh/.",
+    "files": {
+      "tests/g3-corpus-fresh-en.jsonl": {
+        "sha256": "f21dc1822f201175669a77ae2068c3a11db9bb1e1fb1b037e2bca0a02cad4856",
+        "bytes": 207130,
+        "lines": 600
+      },
+      "tests/g3-corpus-fresh-de.jsonl": {
+        "sha256": "aade1888db3a179f06963b1eb08a82c3d117281841b66ddc00764d5866860f8e",
+        "bytes": 65482,
+        "lines": 300
+      }
+    },
+    "manifestSelf": {
+      "sha256": "741f9928317dd5c90d0c0dfc432024bee40fbbb0b66437c78fe86b5ab78193d8",
+      "method": "sha256(json.dumps(manifest_ohne_freeze, ensure_ascii=False, sort_keys=True, separators=(',',':')).encode('utf-8'))"
+    }
+  }
+}
