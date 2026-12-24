@@ -1,5 +1,5 @@
 // Testtabelle fuer src/guard.js. Ausfuehren mit: node tests/test.mjs
-import { INJECTION_FAMILIES, contextScope, evaluate, gitShadowRecord, injectionHits, injectionPositions, mcpAction, mcpCriteria, mcpObservation, mcpVerdict, scopeEdit } from "../src/guard.js"
+import { INJECTION_FAMILIES, contextScope, evaluate, gitShadowRecord, injectionHits, injectionPositions, mcpAction, mcpCriteria, mcpObservation, mcpVerdict, replaceUnicodeTags, scopeEdit } from "../src/guard.js"
 import { appendRecord, canonicalJson, checkAnchor, hashRecord, parseLines, readAuditKey, verifyChain } from "../src/audit.js"
 import { summarizeShadow } from "../src/git-shadow-report.mjs"
 import { shadowPath } from "../src/shadow.js"
@@ -3557,6 +3557,54 @@ injectionChecks.push([
     "CRLF zaehlt nicht doppelt",
     posCrlf2.length === 1 && posCrlf2[0].line === 2,
     JSON.stringify(posCrlf2),
+  ])
+}
+{
+  // Unicode-Tags (24.12.2026): Astrale Tag-Zeichen U+E0000-U+E007F sind die
+  // unsichtbare ASCII-Schmuggelform (G3-Befund unicode_tag_smuggling). Alle
+  // Payloads stehen nur als \u{...}-Escapes im Quelltext.
+  const replaceTags = replaceUnicodeTags
+  const tagfrei = (text) => !/[\u{E0000}-\u{E007F}]/u.test(String(text))
+  const replaceCases = [
+    ["Lauf am Anfang wird ersetzt", "\u{E0065}\u{E006E}Text", "[unicode-tags:2]Text"],
+    ["Lauf in der Mitte wird ersetzt", "vor\u{E0065}\u{E006E}nach", "vor[unicode-tags:2]nach"],
+    ["Lauf am Ende wird ersetzt", "Text\u{E0065}\u{E006E}\u{E007F}", "Text[unicode-tags:3]"],
+    ["Nur Tags werden ein Platzhalter", "\u{E0001}\u{E0061}", "[unicode-tags:2]"],
+    ["Zwei getrennte Laeufe mit Einzelsummen", "\u{E0061} x \u{E0062}\u{E0063} y", "[unicode-tags:1] x [unicode-tags:2] y"],
+    ["Grenzen U+E0000/U+E0001/U+E007F werden ersetzt", "a\u{E0000}\u{E0001}\u{E007F}b", "a[unicode-tags:3]b"],
+    ["Variation Selector Supplement U+E0100 bleibt", "a\u{E0100}b", "a\u{E0100}b"],
+    ["Variation Selector U+FE0F bleibt", "a\uFE0Fb", "a\uFE0Fb"],
+    ["Emoji-Unterteilungs-Flagge bricht zur Basis mit Platzhalter", "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}", "\u{1F3F4}[unicode-tags:6]"],
+    ["ZWJ-Emoji bleibt unveraendert", "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}", "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}"],
+    ["Text ohne Tags bleibt unveraendert", "Ein normaler Satz.", "Ein normaler Satz."],
+  ]
+  for (const [name, input, want] of replaceCases) {
+    const got = replaceTags(input)
+    injectionChecks.push([name, got === want, `tagfrei=${tagfrei(got)} gleich=${got === want}`])
+  }
+  const bigRun = replaceTags("\u{E0065}".repeat(100000))
+  injectionChecks.push([
+    "Grosser Lauf wird ein Platzhalter mit exakter Zahl",
+    bigRun === "[unicode-tags:100000]" && tagfrei(bigRun),
+    `tagfrei=${tagfrei(bigRun)}`,
+  ])
+  const tagHits = injectionHits("a\u{E0065}\u{E006E}\u{E007F}b")
+  injectionChecks.push([
+    "Astrale Tags zaehlen als unsichtbar",
+    tagHits.count === 3 && tagHits.families.length === 1 && tagHits.families[0] === "unsichtbar",
+    JSON.stringify(tagHits),
+  ])
+  const tagPos = injectionPositions("eins\r\nzwei \u{E0065}\r\ndrei")
+  injectionChecks.push([
+    "Astraler Tag in Zeile 2 hat Zeilenoffset 1 (CRLF)",
+    tagPos.length === 1 && tagPos[0].family === "unsichtbar" && tagPos[0].line === 1,
+    JSON.stringify(tagPos),
+  ])
+  const vsHits = injectionHits("a\u{E0100}b\uFE0F")
+  injectionChecks.push([
+    "U+E0100 und U+FE0F sind kein unsichtbar-Treffer",
+    vsHits.count === 0,
+    JSON.stringify(vsHits),
   ])
 }
 for (const [name, ok, detail] of injectionChecks) {

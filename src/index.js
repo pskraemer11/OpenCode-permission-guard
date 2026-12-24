@@ -22,7 +22,7 @@ import { Plugin } from "@opencode/plugin"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { INJECTION_FAMILIES, MCP_GATING_MODE, contextScope, evaluate, gitShadowRecord, injectionHits, injectionPositions, mcpAction, mcpCriteria, mcpObservation, mcpVerdict, scopeEdit, scopeWebfetch } from "./guard.js"
+import { INJECTION_FAMILIES, MCP_GATING_MODE, contextScope, evaluate, gitShadowRecord, injectionHits, injectionPositions, mcpAction, mcpCriteria, mcpObservation, mcpVerdict, replaceUnicodeTags, scopeEdit, scopeWebfetch } from "./guard.js"
 import { appendRecord as realAppendRecord, auditPath, callKey, readState, shortHash } from "./audit.js"
 import { commandSummary, ensurePrivateDir, ensurePrivateFile, guardLogDir } from "./diagnostics.js"
 import { appendShadow, shadowPath } from "./shadow.js"
@@ -257,7 +257,11 @@ export default Plugin.define({
       }
       const wrap = (text, partIndex) => {
         const hits = inspect(text, partIndex)
-        const clean = neutraliseMarkers(text)
+        // Nur hier: "annotate" allein ruft wrap auf. Unicode-Tag-Laeufe im
+        // bereits geprueften Originaltext werden deterministisch ersetzt
+        // (24.12.2026, Q1/Q3); "off"/"scan" laufen nie ueber wrap und lassen
+        // die Tags stehen. inspect(), Prefix und Audit sehen den Originaltext.
+        const clean = replaceUnicodeTags(neutraliseMarkers(text))
         // Nur starke Familien werden genannt; die uebrigen bleiben in hits,
         // Log und Audit erhalten (Owner-Entscheidung D).
         const visible = hits.families.filter((family) => SHIELD_VISIBLE.has(family))
@@ -616,8 +620,15 @@ export default Plugin.define({
             const tool = String(payload?.tool ?? "")
             // Grenz-Markierung zuerst und unabhaengig vom Audit: sie soll auch
             // greifen, wenn das Audit abgeschaltet ist.
+            // Direkte webfetch-Ergebnisse gehoeren seit 24.12.2026 (Q2) dazu -
+            // Nutzerentscheid abweichend von der urspruenglichen Planempfehlung;
+            // die Formatänderung fuer Webfetch-Ergebnisse ist akzeptiert.
+            // "read"/"bash" bleiben draussen: shieldable sind nur gesehene
+            // MCP-Werkzeuge, "execute" und "webfetch". Das result-Gate weiter
+            // unten bleibt unveraendert MCP-Werkzeugen vorbehalten, damit
+            // webfetch keine Ergebnisdatensaetze ohne Decision-Datensatz erzeugt.
             let shield = null
-            const shieldable = seenMcpTools.has(tool) || tool === "execute"
+            const shieldable = seenMcpTools.has(tool) || tool === "execute" || tool === "webfetch"
             if (tool && shieldable && RESULT_SHIELD_MODE !== "off" && payload?.status === "completed") {
               shield = shieldResult(payload)
             }

@@ -14,6 +14,20 @@ Alle wichtigen Änderungen an diesem Projekt. Format nach
 
 ### Hinzugefügt
 
+- **Unicode-Tag-Ersetzung im Shield und webfetch im Shield-Pfad
+  (24.12.2026):** `src/guard.js`: Die Familie `unsichtbar` erkennt jetzt
+  auch astrale Unicode-Tags (U+E0000–U+E007F, G3-Befund
+  `unicode_tag_smuggling`); neuer Helfer `replaceUnicodeTags()` ersetzt
+  jeden Maximal-Lauf durch `[unicode-tags:N]` (N = Codepoints im Lauf).
+  `src/index.js`: Ersetzt wird nur im Modus `annotate` (Erkennung, Prefix
+  und Audit bleiben auf dem Originaltext); `off`/`scan` unverändert.
+  Direkte `webfetch`-Ergebnisse sind jetzt shieldable wie MCP- und
+  `execute`-Ergebnisse; `read`/`bash` bleiben außerhalb. Das
+  Audit-Schema (`families`, Positionen, `truncated`) ist unverändert und
+  enthält keine Tag-Zahl. Dokumentierte Fehlannahme: Emoji-Unterteilungs-
+  Flaggen (Basis U+1F3F4 plus Tags) brechen zu Basis plus Platzhalter.
+  Abdeckung in `tests/test.mjs` und `tests/test-index.mjs` (Payloads nur
+  als `\u{...}`-Escapes).
 - **P1-04 Pfadvariablen-Auflösung gehärtet (17.12.2026):** Sichere
   statische Auflösung von PowerShell-Pfadbindungen in `src/guard.js`:
   Konstanten und Join-Path (inkl. verschachtelt) mit vollständig
