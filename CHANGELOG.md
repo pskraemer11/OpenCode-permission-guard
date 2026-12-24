@@ -14,6 +14,15 @@ Alle wichtigen Änderungen an diesem Projekt. Format nach
 
 ### Hinzugefügt
 
+- **G3 per Config-Schalter aktiviert (24.12.2026):** `g3.enabled: true`
+  in beiden versionierten Configs (`src/shell-reviewer.config.json` und
+  `shell-reviewer.config.example.json`; übrige g3-Felder unverändert:
+  Loopback-baseUrl, Modell, Schwelle 0,286, Timeout 2000 ms) nach
+  Nutzerentscheid „JETZT aktivieren“ und lokalem Ship/Deploy von bc56f90
+  und 65f82c5. Kein Code-Verhalten geändert: Die Code-Defaults bleiben
+  aus (ohne Config-Block aus); wirksam wird die Aktivierung erst nach
+  Redeploy der Config durch den Nutzer. `PERMISSION_GUARD_G3_ENABLED=0`
+  schaltet pro Prozess aus.
 - **G3-Shield im Produktpfad (24.12.2026):** `src/reviewer.js`: neue
   Frage `SHIELD_G3_QUESTION` (Bench-Variante C `scale-de` wörtlich, in
   `tests/test.mjs` gegen die Bench-Variable gepinnt), `sanitizeG3Config()`

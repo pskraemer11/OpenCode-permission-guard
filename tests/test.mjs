@@ -4973,8 +4973,16 @@ const g3Checks = []
     sanitizeG3Config(undefined).enabled === false &&
       sanitizeG3Config(null).enabled === false &&
       sanitizeG3Config({}).enabled === false &&
-      sanitizeG3Config([]).enabled === false &&
-      loadConfig().g3.enabled === false,
+      sanitizeG3Config([]).enabled === false,
+  ])
+  // Nutzerentscheid 24.12.2026: versionierte Config aktiviert G3 per
+  // Schalter (loadConfig liest die Datei); Code-Default ohne Block bleibt
+  // oben fest aus.
+  g3Checks.push([
+    "G3-loadConfig: versionierte Config aktiviert G3 (Schwelle 0,286, Timeout 2000)",
+    loadConfig().g3.enabled === true &&
+      loadConfig().g3.threshold === 0.286 &&
+      loadConfig().g3.timeoutMs === 2000,
   ])
   g3Checks.push([
     "G3-sanitize: threshold 0/1/negativ/>1/String -> aus, kein Partial-Fallback",
