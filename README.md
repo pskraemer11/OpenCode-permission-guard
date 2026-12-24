@@ -184,6 +184,17 @@ Both threshold variables only take effect inside the permitted band 0.5 up to
 but excluding 1.0 (`THRESHOLD_BOUNDS` in `src/reviewer.js`); a value outside it
 is discarded, and the file or the default applies instead.
 
+**G3 shield (optional, default off).** The versioned configs carry a `g3`
+block (`enabled: false`, loopback `baseUrl`, model
+`pplx-decider-flash-v1.3`, `threshold: 0.286`, `timeoutMs: 2000`). Only with
+`resultShield: annotate` and G3 enabled does each shielded text part go —
+cleaned, sequentially — to the local SystemOne endpoint; a hit adds a
+`[g3-verdacht: …]` hint token before the `[ud-…]` frame (no probability in
+text, audit or log). `PERMISSION_GUARD_G3_ENABLED=1/0` toggles `enabled` for
+one process only at a valid block; any invalid or non-loopback block stays
+off. The server must be running manually — G3 never starts it. See
+`SECURITY.md`.
+
 **Location.** The file is read from the directory next to `reviewer.js`: in the
 deployed plugin that is the flat plugin directory, in the repository it is
 `src/`. A `shell-reviewer.config.json` in the repo root has had no effect since
