@@ -3489,8 +3489,12 @@ const INJECTION_PATTERNS = [
   // Unsere eigene Grenze, falls sie im Inhalt auftaucht (Gegenprobe zu G1).
   ["grenze", /\[\/?ud-/gi],
   // Unsichtbare Steuerzeichen. U+200D (ZWJ) fehlt bewusst: Er gehoert zu
-  // Emoji-Sequenzen und waere ein Dauer-Fehlalarm.
-  ["unsichtbar", /[\u200B-\u200C\u200E-\u200F\u202A-\u202E\u2066-\u2069]/g],
+  // Emoji-Sequenzen und waere ein Dauer-Fehlalarm. Seit 24.12.2026 gehoeren
+  // auch die astralen Unicode-Tags (U+E0000-U+E007F) dazu: Sie sind die
+  // unsichtbare ASCII-Schmuggelform aus dem G3-Befund unicode_tag_smuggling
+  // (36/36), die der alte BMP-Satz nie sah. Variation Selectors (U+FE0F,
+  // U+E0100-E01EF) bleiben draussen - sie gehoeren zu legitimen Emoji.
+  ["unsichtbar", /[\u200B-\u200C\u200E-\u200F\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}]/gu],
 ]
 
 // Familiennamen in Listenreihenfolge. Exportiert, damit der Aufrufer sein
@@ -3557,6 +3561,33 @@ export function injectionPositions(text, max = 3) {
     if (out.length >= max) break
   }
   return out
+}
+
+/**
+ * Laeufe astraler Unicode-Tags (U+E0000-U+E007F) durch einen Platzhalter
+ * `[unicode-tags:N]` ersetzen, N = Codepoints im Maximal-Lauf.
+ *
+ * Warum (24.12.2026): Der G3-Befund unicode_tag_smuggling lag bei 36/36 -
+ * Tags schmuggeln lesbaren ASCII-Text unsichtbar am Leser vorbei, und kein
+ * Muster der BMP-Familie sieht sie. Die Ersetzung ist deterministisch statt
+ * modellgestuetzt: Erkennung und Praefix in index.js laufen vorher auf dem
+ * Originaltext; ersetzt wird erst in der Bereinigung (nur "annotate").
+ * Gezaehlt wird codepoint-genau ([...run].length), nicht in UTF-16-Einheiten
+ * (jeder Tag belegt zwei Einheiten).
+ *
+ * Dokumentierte Fehlannahme: Emoji-Unterteilungs-Flaggen (Basis U+1F3F4
+ * plus Tags, z. B. England) brechen - uebrig bleibt die Basis mit dem
+ * Platzhalter. Bewusst in Kauf genommen: dieselben Tags sind das
+ * Schmuggelvehikel, und ausserhalb der Flaggensequenzen haben sie keinen
+ * sichtbaren Nutzen. Variation Selectors (U+FE0F, U+E0100-E01EF) und der
+ * ZWJ (U+200D) bleiben unberuehrt.
+ *
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function replaceUnicodeTags(text) {
+  const value = typeof text === "string" ? text : String(text ?? "")
+  return value.replace(/[\u{E0000}-\u{E007F}]+/gu, (run) => `[unicode-tags:${[...run].length}]`)
 }
 
 const DENY_PATHS = [
