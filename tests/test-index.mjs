@@ -34,6 +34,11 @@ process.env.PERMISSION_GUARD_RESULT_SHIELD = "annotate"
 process.env.PERMISSION_GUARD_DENY_CONSECUTIVE = "3"
 process.env.PERMISSION_GUARD_DENY_RECENT = "10"
 process.env.PERMISSION_GUARD_DENY_WINDOW = "50"
+// Nutzerentscheid 24.12.2026: die versionierte Config aktiviert G3 per
+// Schalter. Diese Harness prueft den deaktivierten Pfad deterministisch
+// (wie die Deny-Pins oben); der G3-Block unten stellt seine Env=1-Werte
+// selbst ein und stellt danach den hier gepinnten Zustand wieder her.
+process.env.PERMISSION_GUARD_G3_ENABLED = "0"
 // Phase-4-Flip: Die versionierte Config steht auf decisions/off; diese
 // Harness prueft bewusst das lokale Verhalten (Mock-fetch) - Backends per
 // Env auf systemone pinnen, damit loadConfig() in setup() lokal bleibt.
