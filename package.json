@@ -86,7 +86,7 @@
     "catalog:check": "node scripts/refresh-decider-catalog.mjs"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.5.1"
+    "@opencode/plugin": "2.6.0"
   },
   "overrides": {
     "minimatch": "11.0.13",
