@@ -197,6 +197,18 @@ Die beiden Schwellen-Variablen wirken nur im zulässigen Band 0,5 bis unter 1,0
 (`THRESHOLD_BOUNDS` in `src/reviewer.js`); ein Wert außerhalb wird verworfen,
 dann gilt die Datei beziehungsweise der Vorgabewert.
 
+**G3-Shield (optional, standardäßig aus).** Die versionierten Configs tragen
+einen `g3`-Block (`enabled: false`, Loopback-`baseUrl`, Modell
+`pplx-decider-flash-v1.3`, `threshold: 0,286`, `timeoutMs: 2000`). Nur mit
+`resultShield: annotate` und aktiviertem G3 geht jeder geschützte Textteil —
+bereinigt, sequentiell — an den lokalen SystemOne-Endpunkt; ein Treffer
+ergänzt ein `[g3-verdacht: …]`-Hinweistoken vor dem `[ud-…]`-Rahmen (keine
+Wahrscheinlichkeit in Text, Audit oder Log).
+`PERMISSION_GUARD_G3_ENABLED=1/0` schaltet `enabled` nur für einen Prozess
+und nur bei gültigem Block um; jeder ungültige oder nicht-loopback Block
+bleibt aus. Der Server muss manuell laufen — G3 startet ihn nie. Siehe
+`SECURITY.md`.
+
 **Ablageort.** Gelesen wird die Datei aus dem Ordner neben `reviewer.js`: im
 ausgelieferten Plugin also flach im Plugin-Verzeichnis, im Repository unter
 `src/`. Eine `shell-reviewer.config.json` im Repo-Root bleibt seit dem Umzug nach

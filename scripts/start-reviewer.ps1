@@ -353,7 +353,12 @@ $gpuLayers = $Cpu ? '0' : 'all'
 # Stand 17.12.2026 (Nutzerentscheidung): ctx 32768 + KV q8_0/q8_0 fuer den
 # lokalen Decider-Default (pplx IQ4_XS; Praemisse "halb so viel VRAM wie
 # KEV bei 32k/q8_0" - Messung s. PLANUNG-Nachtrag, nicht als Fakt).
-$serverArgs = @('-m', $ModelPath, '-c', '32768', '-np', "$Np", '-b', "$Batch", '-ub', "$Ubatch", '-cram', '0', '--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0', '--port', "$Port", '--no-webui', '-ngl', $gpuLayers, '--jinja')
+# --no-mmproj (24.12.2026, Nutzerfreigabe): Alle ueber dieses Skript
+# gestarteten Modelle sind Textmodelle (Decider); ein Vision-Projektor
+# (mmproj) wird nie gebraucht. Das Flag verhindert unnoetiges mmproj-Laden
+# und die damit verbundenen Fehlerpfade (per --help des skriptaufgeloesten
+# llama-server verifiziert).
+$serverArgs = @('-m', $ModelPath, '-c', '32768', '-np', "$Np", '-b', "$Batch", '-ub', "$Ubatch", '-cram', '0', '--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0', '--port', "$Port", '--no-webui', '--no-mmproj', '-ngl', $gpuLayers, '--jinja')
 if ($KvUnified -or $Np -gt 1) { $serverArgs += @('--kv-unified') }
 if ($DraftPath) { $serverArgs += @('--model-draft', $DraftPath) }
 # Deadline-Gueltigkeit (Blocker 17.12.): Das Startbudget begann VOR dem

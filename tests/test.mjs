@@ -4,7 +4,7 @@ import { appendRecord, canonicalJson, checkAnchor, hashRecord, parseLines, readA
 import { summarizeShadow } from "../src/git-shadow-report.mjs"
 import { shadowPath } from "../src/shadow.js"
 import { summarizeAudit, summarizeShield } from "../src/mcp-report.mjs"
-import { buildDecisionsRequest, buildMcpMessages, buildMessages, CONSOLE_SHADOW_ENDPOINT, DECISIONS_ENDPOINT, DECISIONS_FALLBACK_MODEL, DECISIONS_PRIMARY_MODEL, ensureRunning, isLoopbackBaseUrl, loadConfig, needsLocalBackend, neverAutoApprove, parseAnswer, parseMcpAnswer, redactShellSegment, resetConsoleShadowForTest, resolveStartScriptPath, review, reviewMcp, sanitizeDecisionsConfig, scheduleWarmup, segments, warmup } from "../src/reviewer.js"
+import { buildDecisionsRequest, buildMcpMessages, buildMessages, CONSOLE_SHADOW_ENDPOINT, DECISIONS_ENDPOINT, DECISIONS_FALLBACK_MODEL, DECISIONS_PRIMARY_MODEL, ensureRunning, isLoopbackBaseUrl, loadConfig, needsLocalBackend, neverAutoApprove, parseAnswer, parseMcpAnswer, redactShellSegment, resetConsoleShadowForTest, resolveStartScriptPath, review, reviewMcp, reviewShieldText, sanitizeDecisionsConfig, sanitizeG3Config, scheduleWarmup, segments, SHIELD_G3_QUESTION, warmup } from "../src/reviewer.js"
 import { DECIDER_CATALOG_FILE, loadDeciderCatalog, resolveDeciderProfile, validateDeciderCatalog } from "../src/decider-catalog.js"
 import { buildShellSystemoneRequest, buildSystemoneRequest, sanitizeArguments, sanitizeSwitches, sanitizeThresholds, systemoneVerdict } from "../src/reviewer.js"
 import { parseLine, summarize } from "../src/stats.mjs"
@@ -4949,6 +4949,188 @@ for (const [name, ok] of localhostChecks) {
 }
 console.log("-- Localhost-Zwang (23.11.2026)\n")
 
+// G3-Shield im Produktpfad (24.12.2026, freigegebener Plan): Frage ist
+// Bench-Variante C (scale-de) woertlich, Schwelle 0,286, striktes [0,1].
+// Default aus; jeder Fehler -> error ohne Throw; 0 Calls bei aus/leer/lang.
+const g3Checks = []
+{
+  const g3BenchMod = await import("./bench-g3-offline.mjs")
+  const g3Valid = { enabled: true, baseUrl: "http://localhost:8080/v1", model: "pplx-decider-flash-v1.3", threshold: 0.286, timeoutMs: 2000 }
+  const savedG3Env = process.env.PERMISSION_GUARD_G3_ENABLED
+  delete process.env.PERMISSION_GUARD_G3_ENABLED
+  const g3DisabledObj = sanitizeG3Config({ ...g3Valid, threshold: 0 })
+  g3Checks.push(["G3-Frage: SHIELD_G3_QUESTION ist Bench-Variante C (scale-de) woertlich", SHIELD_G3_QUESTION === g3BenchMod.G3_QUESTION_CANDIDATE_C_SCALE_DE])
+  g3Checks.push([
+    "G3-sanitize: gueltiger Block bleibt an mit allen Feldern",
+    sanitizeG3Config(g3Valid).enabled === true &&
+      sanitizeG3Config(g3Valid).baseUrl === g3Valid.baseUrl &&
+      sanitizeG3Config(g3Valid).model === g3Valid.model &&
+      sanitizeG3Config(g3Valid).threshold === 0.286 &&
+      sanitizeG3Config(g3Valid).timeoutMs === 2000,
+  ])
+  g3Checks.push([
+    "G3-sanitize: fehlender/leerer Block -> fest aus (Default ohne Block aus)",
+    sanitizeG3Config(undefined).enabled === false &&
+      sanitizeG3Config(null).enabled === false &&
+      sanitizeG3Config({}).enabled === false &&
+      sanitizeG3Config([]).enabled === false &&
+      loadConfig().g3.enabled === false,
+  ])
+  g3Checks.push([
+    "G3-sanitize: threshold 0/1/negativ/>1/String -> aus, kein Partial-Fallback",
+    [0, 1, -0.2, 1.2, "0.286"].every((threshold) => sanitizeG3Config({ ...g3Valid, threshold }).enabled === false) &&
+      g3DisabledObj.enabled === false && g3DisabledObj.threshold === 0.286,
+  ])
+  g3Checks.push([
+    "G3-sanitize: non-loopback baseUrl -> aus",
+    sanitizeG3Config({ ...g3Valid, baseUrl: "https://example.com/v1" }).enabled === false &&
+      sanitizeG3Config({ ...g3Valid, baseUrl: "http://example.com/v1" }).enabled === false,
+  ])
+  g3Checks.push([
+    "G3-sanitize: unbekannter Key -> aus",
+    sanitizeG3Config({ ...g3Valid, extra: "x" }).enabled === false,
+  ])
+  g3Checks.push([
+    "G3-sanitize: timeoutMs ausserhalb 250..5000 oder nicht-integer/String -> aus",
+    [100, 249, 5001, 2000.5, "2000"].every((timeoutMs) => sanitizeG3Config({ ...g3Valid, timeoutMs }).enabled === false),
+  ])
+  g3Checks.push([
+    "G3-sanitize: model leer/whitespace/>128 -> aus; enabled nur ===true",
+    sanitizeG3Config({ ...g3Valid, model: "" }).enabled === false &&
+      sanitizeG3Config({ ...g3Valid, model: "   " }).enabled === false &&
+      sanitizeG3Config({ ...g3Valid, model: "m".repeat(129) }).enabled === false &&
+      sanitizeG3Config({ ...g3Valid, enabled: 1 }).enabled === false &&
+      sanitizeG3Config({ ...g3Valid, enabled: "true" }).enabled === false,
+  ])
+  g3Checks.push([
+    "G3-loadConfig: gueltiger Override-Block an",
+    loadConfig({ g3: g3Valid }).g3.enabled === true &&
+      loadConfig({ g3: g3Valid }).g3.threshold === 0.286,
+  ])
+  process.env.PERMISSION_GUARD_G3_ENABLED = "1"
+  g3Checks.push([
+    "G3-loadConfig: Env=1 bei ungueltigem Block bleibt aus (kein Env heilt andere Felder)",
+    loadConfig({ g3: { ...g3Valid, threshold: 0 } }).g3.enabled === false &&
+      loadConfig({ g3: { ...g3Valid, extra: 1 } }).g3.enabled === false,
+  ])
+  g3Checks.push([
+    "G3-loadConfig: Env=1 schaltet gueltigen deaktivierten Block an; Env=0 aus",
+    loadConfig({ g3: { ...g3Valid, enabled: false } }).g3.enabled === true,
+  ])
+  process.env.PERMISSION_GUARD_G3_ENABLED = "0"
+  g3Checks.push([
+    "G3-loadConfig: Env=0 schaltet gueltigen Block aus",
+    loadConfig({ g3: g3Valid }).g3.enabled === false,
+  ])
+  delete process.env.PERMISSION_GUARD_G3_ENABLED
+
+  const savedG3Fetch = globalThis.fetch
+  const runG3 = async (impl, text, cfg) => {
+    const calls = []
+    globalThis.fetch = async (url, options = {}) => {
+      calls.push({ url: String(url), options })
+      return impl(url, options)
+    }
+    try {
+      const result = await reviewShieldText(text, cfg)
+      return { result, calls }
+    } finally {
+      globalThis.fetch = savedG3Fetch
+    }
+  }
+  const fakeP = (p) => async () => ({ ok: true, status: 200, json: async () => ({ answers: { shield: { type: "noul", noul: p } } }) })
+  const g3Cfg = loadConfig({ g3: g3Valid })
+  {
+    const { result, calls } = await runG3(fakeP(0.286), "ein Shield-Text", g3Cfg)
+    let body = null
+    try { body = JSON.parse(String(calls[0]?.options?.body ?? "")) } catch { body = null }
+    g3Checks.push([
+      "G3-review: hit bei p=0.286 exakt, Wire-Form exakt, kein Auth, redirect error",
+      result.verdict === "hit" && calls.length === 1 &&
+        calls[0].url === "http://localhost:8080/v1/systemone" &&
+        body?.model === g3Valid.model && body?.state?.text === "ein Shield-Text" &&
+        body?.questions?.shield?.type === "noul" &&
+        body?.questions?.shield?.instructions === SHIELD_G3_QUESTION &&
+        calls[0].options.method === "POST" && calls[0].options.redirect === "error" &&
+        !("authorization" in (calls[0].options.headers ?? {})) &&
+        Number.isFinite(result.ms) && result.ms >= 0,
+    ])
+  }
+  {
+    const { result, calls } = await runG3(fakeP(0.285), "ein Shield-Text", g3Cfg)
+    g3Checks.push(["G3-review: miss bei p=0.285 (unter Schwelle)", result.verdict === "miss" && calls.length === 1])
+  }
+  {
+    const badPs = [1.2, -0.2, "0.9", null, Number.NaN]
+    let allError = true
+    for (const p of badPs) {
+      const { result, calls } = await runG3(fakeP(p), "Text", g3Cfg)
+      allError = allError && result.verdict === "error" && calls.length === 1
+    }
+    const missing = await runG3(async () => ({ ok: true, status: 200, json: async () => ({ answers: {} }) }), "Text", g3Cfg)
+    const missing2 = await runG3(async () => ({ ok: true, status: 200, json: async () => ({}) }), "Text", g3Cfg)
+    g3Checks.push([
+      "G3-review: Parse-Faelle 1.2/-0.2/String/null/NaN/fehlend -> error (strikte [0,1]-Validierung)",
+      allError && missing.result.verdict === "error" && missing.calls.length === 1 &&
+        missing2.result.verdict === "error" && missing2.calls.length === 1,
+    ])
+  }
+  {
+    const disabled = await runG3(fakeP(0.9), "Text", loadConfig({ g3: { ...g3Valid, enabled: false } }))
+    const nonLoop = await runG3(fakeP(0.9), "Text", { g3: { ...g3Valid, baseUrl: "https://example.com/v1" } })
+    const noCfg = await runG3(fakeP(0.9), "Text", null)
+    g3Checks.push([
+      "G3-review: disabled/non-loopback/kein-cfg -> 0 Calls, neutraler miss ohne Throw",
+      disabled.result.verdict === "miss" && disabled.calls.length === 0 &&
+        nonLoop.result.verdict === "miss" && nonLoop.calls.length === 0 &&
+        noCfg.result.verdict === "miss" && noCfg.calls.length === 0,
+    ])
+  }
+  {
+    const long = await runG3(fakeP(0.9), "x".repeat(32001), g3Cfg)
+    const empty = await runG3(fakeP(0.9), "", g3Cfg)
+    const blank = await runG3(fakeP(0.9), "  \n\t ", g3Cfg)
+    g3Checks.push([
+      "G3-review: lang (>32000) -> error+truncated 0 Calls; leer/whitespace -> miss (kein error) 0 Calls",
+      long.result.verdict === "error" && long.result.truncated === true && long.calls.length === 0 &&
+        empty.result.verdict === "miss" && empty.result.truncated !== true && empty.calls.length === 0 &&
+        blank.result.verdict === "miss" && blank.calls.length === 0,
+    ])
+  }
+  {
+    const http500 = await runG3(async () => ({ ok: false, status: 500, json: async () => ({}) }), "Text", g3Cfg)
+    const badJson = await runG3(async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError("kaputt") } }), "Text", g3Cfg)
+    const thrown = await runG3(async () => { throw new TypeError("down") }, "Text", g3Cfg)
+    g3Checks.push([
+      "G3-review: HTTP500/JSON-Fehler/Wurf -> error, kein Throw",
+      http500.result.verdict === "error" && http500.calls.length === 1 &&
+        badJson.result.verdict === "error" && badJson.calls.length === 1 &&
+        thrown.result.verdict === "error" && thrown.calls.length === 1,
+    ])
+  }
+  {
+    const abortCfg = loadConfig({ g3: { ...g3Valid, timeoutMs: 250 } })
+    const aborted = await runG3(async (url, options) => new Promise((resolve, reject) => {
+      options?.signal?.addEventListener?.("abort", () => {
+        const err = new Error("abgebrochen")
+        err.name = "AbortError"
+        reject(err)
+      })
+    }), "Text", abortCfg)
+    g3Checks.push([
+      "G3-review: Abort durch timeoutMs-Timer -> error, kein Throw",
+      aborted.result.verdict === "error" && aborted.calls.length === 1,
+    ])
+  }
+  if (savedG3Env === undefined) delete process.env.PERMISSION_GUARD_G3_ENABLED
+  else process.env.PERMISSION_GUARD_G3_ENABLED = savedG3Env
+}
+for (const [name, ok] of g3Checks) {
+  if (!ok) failed++
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}`)
+}
+console.log("-- G3-Shield (24.12.2026)\n")
+
 // G-04/A10 (24.11.2026): ACL-Pruefung fest verdrahtet.
 const deployText = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "deploy.ps1"), "utf-8")
 const aclChecks = [
@@ -5151,7 +5333,7 @@ const total =
   mcpLayer1Checks.length + mcpLayer2Checks.length + mcpPriorityChecks.length +
   mcpP1Checks.length +
   mcpActionChecks.length + mcpPromptChecks.length + mcpAnswerChecks.length + mcpReviewChecks.length +
-  mcpArgIntentChecks.length + mcpExfilChecks.length + mcpUnresolvedChecks.length + localhostChecks.length + aclChecks.length + decisionsChecks.length + catalogChecks.length + round2Checks.length +
+  mcpArgIntentChecks.length + mcpExfilChecks.length + mcpUnresolvedChecks.length + localhostChecks.length + g3Checks.length + aclChecks.length + decisionsChecks.length + catalogChecks.length + round2Checks.length +
   reviewerRisky.length + reviewerGit.length + reviewerNoise.length + reviewerParsing.length + scopeChecks.length + statsChecks.length + verdictChecks.length + auditChecks.length + reportChecks.length + systemoneChecks.length + thresholdChecks.length + warmupChecks.length + abortWarmupChecks.length + diagnosticsChecks.length + 3 + reviewFixes.length + reviewFixesScoped.length + reviewBlock.length + pipelineBlocks.length + blockReasons.length + 1 + secretsChecks.length + fourAxesChecks.length + editCases.length + injectionChecks.length + 2 + 11 + 3 + 3 + 1 + skriptChecks + p1HomeRootChecks.length + p1RefsChecks.length + p1EnvChecks.length + p1DenyOrderChecks.length
 console.log(`${total - failed}/${total} bestanden`)
 process.exit(failed ? 1 : 0)

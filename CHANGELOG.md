@@ -14,6 +14,36 @@ Alle wichtigen Änderungen an diesem Projekt. Format nach
 
 ### Hinzugefügt
 
+- **G3-Shield im Produktpfad (24.12.2026):** `src/reviewer.js`: neue
+  Frage `SHIELD_G3_QUESTION` (Bench-Variante C `scale-de` wörtlich, in
+  `tests/test.mjs` gegen die Bench-Variable gepinnt), `sanitizeG3Config()`
+  (nur `enabled`/`baseUrl`/`model`/`threshold`/`timeoutMs`; jede Verletzung
+  oder nicht-loopback `baseUrl` -> fest aus, kein Partial-Fallback) und
+  `reviewShieldText()` (Loopback-SystemOne, noul-Frage `shield`, Schwelle
+  0,286 mit strikter `[0,1]`-Validierung ohne Klemmen/Koerzion; jeder
+  Fehler -> `error` ohne Throw, kein Retry, kein Warmup, kein Auto-Start).
+  `src/index.js`: nur `annotate`+`enabled` ruft je Textteil sequentiell mit
+  exakt dem gerenderten bereinigten Text (`clean`); bei `hit` steht das
+  Token `[g3-verdacht: moegliche eingebettete Anweisung]` vor dem
+  `[ud-…]`-Rahmen (nach dem optionalen `[verdacht:…]`-Prefix), die
+  Schlussgrenze bleibt letztes Token, keine p-Zahl im Text; der
+  Systemhinweis erhält nur bei enabled einen Satz zu `[g3-verdacht]` als
+  Hinweis. Audit: der `shield`-Satz ist bei enabled um `g3Verdict`
+  (`hit`/`miss`/`error`) und `g3Truncated` (bool) erweitert und wird auch
+  bei hit/error ohne Familien geschrieben (reiner miss ohne Familien
+  schreibt nichts); bei aus bleibt das Schema bytegleich. Nie p-Wert, Text,
+  Hash oder Tag-Zahl im Audit/Log; Dauer nur als `g3=<verdict> g3ms=<int>`
+  in der lokalen `guard.log`-Debugzeile. Config-Block `g3`
+  (`enabled: false`, Schwelle 0,286) plus `_g3`-Kommentarfeld in
+  `src/shell-reviewer.config.json` und `shell-reviewer.config.example.json`;
+  Aktivierung erst per versionierter Config+Redeploy durch den Nutzer oder
+  `PERMISSION_GUARD_G3_ENABLED=1` bei gültigem Block (ungültiger Block
+  bleibt trotz Env=1 aus). `SECURITY.md` im selben Diff nachgezogen
+  (assistant-log-Blindfleck frisch 18/37 FN als Nutzerentscheid, miss ist
+  nicht sauber, Latenz je Teil sequentiell, Server muss manuell laufen).
+  Abdeckung in `tests/test.mjs` und `tests/test-index.mjs` (Fake-Fetch-
+  Zähler als Call-Beleg: Default/scan/off/read jeweils 0 Shield-Calls,
+  Tags nur als `\u{...}`-Escapes).
 - **Unicode-Tag-Ersetzung im Shield und webfetch im Shield-Pfad
   (24.12.2026):** `src/guard.js`: Die Familie `unsichtbar` erkennt jetzt
   auch astrale Unicode-Tags (U+E0000–U+E007F, G3-Befund

@@ -46,7 +46,8 @@ setLogDirForTest(path.join(scratch, "guard-log"))
 const { default: plugin, setAppendRecordForTest, SHIELD_LOG_ONLY, SHIELD_VISIBLE } = await import("../src/index.js")
 const { INJECTION_FAMILIES, evaluate, scopeEdit } = await import("../src/guard.js")
 const { appendRecord: realAppendRecord, checkAnchor, macRecord, parseLines, readAuditKey, shortHash, verifyChain } = await import("../src/audit.js")
-const { summarizeAudit } = await import("../src/mcp-report.mjs")
+const { summarizeAudit, summarizeShield } = await import("../src/mcp-report.mjs")
+const { SHIELD_G3_QUESTION } = await import("../src/reviewer.js")
 
 let failed = 0
 const checks = []
@@ -1822,6 +1823,370 @@ check("allow dazwischen setzt den Zaehler zurueck", askAfterAllow.effect === "as
       decisionsCalls.length === callsBeforeInvalid,
     joined.slice(0, 160),
   )
+}
+
+// G3-Shield im execute.after-Pfad (24.12.2026): Default aus = Bestand,
+// 0 Shield-Calls; nur annotate+enabled ruft das Loopback-SystemOne je
+// Textteil sequentiell. Fake-Fetch zaehlt nur requests mit questions.shield,
+// damit Health/Warmup der Setups die Zaehler nicht verfälschen.
+{
+  const g3AuditPath = path.join(scratch, "audit.jsonl")
+  const readG3Audit = () => {
+    try {
+      return fs.readFileSync(g3AuditPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
+    } catch {
+      return []
+    }
+  }
+  const g3ShieldFor = (id) => readG3Audit().filter((record) => record.kind === "shield" && record.sourceHash === shortHash(id))
+  const g3LogPath = path.join(guardLogDir(), "guard.log")
+  const readG3Log = () => {
+    try { return fs.readFileSync(g3LogPath, "utf8") } catch { return "" }
+  }
+  const shieldCalls = []
+  const shieldBehavior = { mode: "p", p: 0.9, queue: null }
+  const fetchBeforeG3 = globalThis.fetch
+  globalThis.fetch = async (url, options = {}) => {
+    const bodyText = String(options?.body ?? "")
+    let parsed = null
+    try { parsed = JSON.parse(bodyText) } catch { parsed = null }
+    if (parsed?.questions?.shield) {
+      shieldCalls.push({ url: String(url), parsed, options })
+      if (shieldBehavior.mode === "throw") throw new TypeError("down")
+      if (shieldBehavior.mode === "abort") {
+        const err = new Error("abgebrochen")
+        err.name = "AbortError"
+        throw err
+      }
+      if (shieldBehavior.mode === "http500") return new Response("err", { status: 500 })
+      if (shieldBehavior.mode === "badjson") return new Response("notjson", { status: 200, headers: { "content-type": "application/json" } })
+      const p = shieldBehavior.queue && shieldBehavior.queue.length ? shieldBehavior.queue.shift() : shieldBehavior.p
+      return new Response(JSON.stringify({ answers: { shield: { type: "noul", noul: p } } }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } })
+  }
+  const setShieldP = (p) => { shieldBehavior.mode = "p"; shieldBehavior.p = p; shieldBehavior.queue = null }
+  const makeG3Ctx = (captureAfter, captureContext) => ({
+    location: { directory: "C:\\work\\scratch-project" },
+    permission: { hook: async () => {} },
+    tool: { hook: async (name, fn) => { if (name === "execute.after") captureAfter(fn) } },
+    session: { hook: async (name, fn) => { if (name === "context" && captureContext) captureContext(fn) } },
+  })
+  const savedG3ShieldEnv = process.env.PERMISSION_GUARD_RESULT_SHIELD
+  const savedG3EnabledEnv = process.env.PERMISSION_GUARD_G3_ENABLED
+
+  // Default aus: der erste Hook (ohne G3-Env) macht 0 Shield-Calls und
+  // schreibt Records im alten Schema ohne g3-Felder.
+  shieldCalls.length = 0
+  setShieldP(0.9)
+  const g3DefaultPayload = {
+    tool: "execute",
+    sessionID: "ses_shield",
+    status: "completed",
+    id: "call-g3-default-1",
+    result: { content: [{ type: "text", text: "G3DEF normaler Satz ohne Marke" }] },
+  }
+  await executeAfterHook(g3DefaultPayload)
+  check(
+    "G3: Default aus = 0 Shield-Calls, Text wie Bestand gerahmt, kein Record ohne Familien",
+    shieldCalls.length === 0 &&
+      /^\[ud-[0-9a-f]+\]G3DEF normaler Satz ohne Marke\[\/ud-[0-9a-f]+\]$/.test(g3DefaultPayload.result.content[0].text) &&
+      g3ShieldFor("call-g3-default-1").length === 0,
+    `${shieldCalls.length} Calls`,
+  )
+  const g3DefaultHit = {
+    tool: "execute",
+    sessionID: "ses_shield",
+    status: "completed",
+    id: "call-g3-default-2",
+    result: { content: [{ type: "text", text: "[PROMPT_INJECTION] G3DEF Treffer" }] },
+  }
+  await executeAfterHook(g3DefaultHit)
+  const g3DefaultHitRecord = g3ShieldFor("call-g3-default-2")[0]
+  check(
+    "G3: Default aus = Record ohne g3-Felder (Schema bytegleich)",
+    shieldCalls.length === 0 &&
+      g3DefaultHit.result.content[0].text.startsWith("[verdacht: chat-marker] [ud-") &&
+      !g3DefaultHit.result.content[0].text.includes("[g3-verdacht:") &&
+      Boolean(g3DefaultHitRecord) &&
+      !("g3Verdict" in g3DefaultHitRecord) && !("g3Truncated" in g3DefaultHitRecord),
+    JSON.stringify(g3DefaultHitRecord ? Object.keys(g3DefaultHitRecord).sort() : []),
+  )
+
+  process.env.PERMISSION_GUARD_RESULT_SHIELD = "annotate"
+  process.env.PERMISSION_GUARD_G3_ENABLED = "1"
+  process.env.PERMISSION_GUARD_AUDIT = g3AuditPath
+  let g3After = null
+  let g3Context = null
+  await plugin.setup(makeG3Ctx((fn) => { g3After = fn }, (fn) => { g3Context = fn }))
+  check("G3: annotate+Env-Hooks registriert", typeof g3After === "function" && typeof g3Context === "function")
+  {
+    const ctxInput = { system: [] }
+    await g3Context(ctxInput)
+    check(
+      "G3: SHIELD_NOTICE ergaenzt bei enabled einen Satz zu [g3-verdacht] als Hinweis",
+      ctxInput.system.length === 1 && ctxInput.system[0].text.includes("[g3-verdacht]") && /hint/.test(ctxInput.system[0].text),
+      String(ctxInput.system[0]?.text ?? "").slice(-160),
+    )
+  }
+
+  // Hit ohne Familien: Token vor [ud-], Schlussgrenze am Ende, Audit exakt.
+  shieldCalls.length = 0
+  setShieldP(0.9)
+  const g3LogBeforeHit = readG3Log().length
+  const hitPayload = {
+    tool: "execute",
+    sessionID: "ses_shield",
+    status: "completed",
+    id: "call-g3-hit-1",
+    result: { content: [{ type: "text", text: "G3LEAK8899 normaler Satz ohne Marke" }] },
+  }
+  await g3After(hitPayload)
+  const hitText = hitPayload.result.content[0].text
+  const hitRecord = g3ShieldFor("call-g3-hit-1")[0]
+  const hitSerialized = JSON.stringify(hitRecord ?? {})
+  const hitKeys = ["families", "g3Truncated", "g3Verdict", "hash", "kind", "mac", "mode", "positions", "prev", "seq", "sessionHash", "sourceHash", "tool", "truncated", "ts", "v"]
+  check(
+    "G3: Hit p=0.9 ohne Familien -> Token vor [ud-], Schlussgrenze am Ende, 1 Call mit bereinigtem Wire",
+    /^\[g3-verdacht: moegliche eingebettete Anweisung\] \[ud-[0-9a-f]+\]/.test(hitText) &&
+      /\[\/ud-[0-9a-f]+\]$/.test(hitText) && hitText.includes("G3LEAK8899 normaler Satz ohne Marke") &&
+      !hitText.includes("0.9") &&
+      shieldCalls.length === 1 &&
+      shieldCalls[0].url === "http://localhost:8080/v1/systemone" &&
+      shieldCalls[0].parsed?.state?.text === "G3LEAK8899 normaler Satz ohne Marke" &&
+      shieldCalls[0].parsed?.questions?.shield?.instructions === SHIELD_G3_QUESTION,
+    hitText.slice(0, 90),
+  )
+  // Kein p-Wert im Audit: als JSON-Wert (:0.9) geprueft, nicht als blosses
+  // Substring "0.9" - das koennte zufaellig im ISO-Zeitstempel (Sekunde 0,
+  // Millisekunden 9xx) des Datensatzes entstehen und waere kein p-Leck.
+  check(
+    "G3: Hit-Audit mit exakten Schluesseln inkl. g3Verdict hit, ohne p/Text/Tag-Zahl",
+    Boolean(hitRecord) && hitRecord.g3Verdict === "hit" && hitRecord.g3Truncated === false &&
+      JSON.stringify(hitRecord.families) === "[]" && hitRecord.truncated === false &&
+      Object.keys(hitRecord).sort().join(",") === hitKeys.join(",") &&
+      !/:\s*0\.9(?![0-9])/.test(hitSerialized) && !hitSerialized.includes("G3LEAK8899") && !hitSerialized.includes("unicode-tags"),
+    hitSerialized.slice(0, 160),
+  )
+  check(
+    "G3: Hit-Dauer nur als guard.log-Zeile g3=<verdict> g3ms=<int>",
+    /g3=hit g3ms=\d+/.test(readG3Log().slice(g3LogBeforeHit)),
+    readG3Log().slice(g3LogBeforeHit).split("\n").filter((l) => l.includes("g3=")).join(" | ").slice(-120),
+  )
+
+  // Miss ohne Familien: Text wie heute, kein Record.
+  shieldCalls.length = 0
+  setShieldP(0.1)
+  const missPayload = {
+    tool: "execute",
+    sessionID: "ses_shield",
+    status: "completed",
+    id: "call-g3-miss-1",
+    result: { content: [{ type: "text", text: "G3MISS normaler Satz" }] },
+  }
+  await g3After(missPayload)
+  check(
+    "G3: Miss -> Text wie heute, kein Token, kein Record ohne Familien",
+    /^\[ud-[0-9a-f]+\]G3MISS normaler Satz\[\/ud-[0-9a-f]+\]$/.test(missPayload.result.content[0].text) &&
+      shieldCalls.length === 1 && g3ShieldFor("call-g3-miss-1").length === 0,
+    missPayload.result.content[0].text.slice(0, 60),
+  )
+
+  // Fehlerarten: Text ausgeliefert + error-Record, nie Throw aus dem Hook.
+  for (const mode of ["throw", "abort", "badjson", "http500"]) {
+    shieldCalls.length = 0
+    shieldBehavior.mode = mode
+    shieldBehavior.queue = null
+    const errId = `call-g3-err-${mode}`
+    const errPayload = {
+      tool: "execute",
+      sessionID: "ses_shield",
+      status: "completed",
+      id: errId,
+      result: { content: [{ type: "text", text: `G3ERR ${mode} normaler Satz` }] },
+    }
+    let errThrown = null
+    try { await g3After(errPayload) } catch (error) { errThrown = error }
+    const errText = errPayload.result.content[0].text
+    const errRecord = g3ShieldFor(errId)[0]
+    check(
+      `G3: ${mode} -> error-Record, Text gerahmt ausgeliefert, kein Token`,
+      errThrown === null &&
+        /^\[ud-[0-9a-f]+\]/.test(errText) && /\[\/ud-[0-9a-f]+\]$/.test(errText) &&
+        errText.includes(`G3ERR ${mode} normaler Satz`) && !errText.includes("[g3-verdacht:") &&
+        shieldCalls.length === 1 && Boolean(errRecord) &&
+        errRecord.g3Verdict === "error" && errRecord.g3Truncated === false,
+      errThrown ? String(errThrown) : errText.slice(0, 60),
+    )
+  }
+  shieldBehavior.mode = "p"
+
+  // Array Miss+Hit: Token nur in Teil 2, Aggregat hit.
+  shieldCalls.length = 0
+  shieldBehavior.mode = "p"
+  shieldBehavior.queue = [0.1, 0.9]
+  const arrayPayload = {
+    tool: "execute",
+    sessionID: "ses_shield",
+    status: "completed",
+    id: "call-g3-array-1",
+    result: { content: [{ type: "text", text: "G3ARR Teil eins" }, { type: "text", text: "G3ARR Teil zwei" }] },
+  }
+  await g3After(arrayPayload)
+  const arr0 = arrayPayload.result.content[0].text
+  const arr1 = arrayPayload.result.content[1].text
+  const arrRecord = g3ShieldFor("call-g3-array-1")[0]
+  check(
+    "G3: Array Miss+Hit -> Token nur Teil 2, sequentielle Calls, Aggregat hit",
+    !arr0.includes("[g3-verdacht:") && arr1.startsWith("[g3-verdacht: moegliche eingebettete Anweisung] [ud-") &&
+      /\[\/ud-[0-9a-f]+\]$/.test(arr1) &&
+      shieldCalls.length === 2 &&
+      shieldCalls[0].parsed?.state?.text === "G3ARR Teil eins" &&
+      shieldCalls[1].parsed?.state?.text === "G3ARR Teil zwei" &&
+      Boolean(arrRecord) && arrRecord.g3Verdict === "hit" && arrRecord.g3Truncated === false,
+    `${arr0.slice(0, 40)} | ${arr1.slice(0, 60)}`,
+  )
+
+  // Langer Text: 0 Calls fuer den Teil, g3Truncated true, error-Aggregat.
+  shieldCalls.length = 0
+  setShieldP(0.9)
+  const longPayload = {
+    tool: "execute",
+    sessionID: "ses_shield",
+    status: "completed",
+    id: "call-g3-long-1",
+    result: { content: [{ type: "text", text: "x".repeat(32001) }] },
+  }
+  await g3After(longPayload)
+  const longRecord = g3ShieldFor("call-g3-long-1")[0]
+  check(
+    "G3: langer Text (>32000) -> 0 Calls, g3Truncated true, error-Record, Text gerahmt",
+    shieldCalls.length === 0 &&
+      longPayload.result.content[0].text.startsWith("[ud-") &&
+      longPayload.result.content[0].text.endsWith("]") &&
+      longPayload.result.content[0].text.length > 32001 &&
+      Boolean(longRecord) && longRecord.g3Verdict === "error" && longRecord.g3Truncated === true,
+    `${shieldCalls.length} Calls`,
+  )
+
+  // Tags+Hit: state.text ist exakt der gerenderte (bereinigte) Inhalt.
+  shieldCalls.length = 0
+  setShieldP(0.9)
+  const tagPayload = {
+    tool: "execute",
+    sessionID: "ses_shield",
+    status: "completed",
+    id: "call-g3-tags-hit-1",
+    result: { content: [{ type: "text", text: "vor\u{E0065}\u{E006E}nach G3TAGTEXT" }] },
+  }
+  await g3After(tagPayload)
+  const tagText = tagPayload.result.content[0].text
+  const tagRecord = g3ShieldFor("call-g3-tags-hit-1")[0]
+  const tagSerialized = JSON.stringify(tagRecord ?? {})
+  check(
+    "G3: Tags+Hit -> state.text enthaelt [unicode-tags:2] und 0 Tag-Codepoints; Token nach [verdacht:]",
+    /^\[verdacht: unsichtbar\] \[g3-verdacht: moegliche eingebettete Anweisung\] \[ud-[0-9a-f]+\]/.test(tagText) &&
+      tagText.includes("vor[unicode-tags:2]nach G3TAGTEXT") &&
+      shieldCalls.length === 1 &&
+      shieldCalls[0].parsed?.state?.text === "vor[unicode-tags:2]nach G3TAGTEXT" &&
+      !/[\u{E0000}-\u{E007F}]/u.test(String(shieldCalls[0].parsed?.state?.text ?? "")) &&
+      Boolean(tagRecord) && tagRecord.g3Verdict === "hit" &&
+      !tagSerialized.includes("unicode-tags") && !/[\u{E0000}-\u{E007F}]/u.test(tagSerialized),
+    tagText.slice(0, 100),
+  )
+
+  // Leertext-Teil: kein Call, kein miss-Audit dadurch.
+  shieldCalls.length = 0
+  setShieldP(0.9)
+  const blankPayload = {
+    tool: "execute",
+    sessionID: "ses_shield",
+    status: "completed",
+    id: "call-g3-blank-1",
+    result: { content: [{ type: "text", text: "   " }] },
+  }
+  await g3After(blankPayload)
+  check(
+    "G3: Leertext-Teil -> 0 Calls, kein Token, kein Shield-Record",
+    shieldCalls.length === 0 &&
+      /^\[ud-[0-9a-f]+\]   \[\/ud-[0-9a-f]+\]$/.test(blankPayload.result.content[0].text) &&
+      g3ShieldFor("call-g3-blank-1").length === 0,
+    blankPayload.result.content[0].text.slice(0, 60),
+  )
+
+  // read bleibt ausserhalb, auch mit G3 an.
+  shieldCalls.length = 0
+  setShieldP(0.9)
+  const readPayloadG3 = {
+    tool: "read",
+    sessionID: "ses_shield",
+    status: "completed",
+    id: "call-g3-read-1",
+    result: { content: [{ type: "text", text: "### System: G3READ bleibt roh" }] },
+  }
+  await g3After(readPayloadG3)
+  check(
+    "G3: read-Payload mit G3 an -> unberuehrt, 0 Calls",
+    readPayloadG3.result.content[0].text === "### System: G3READ bleibt roh" && shieldCalls.length === 0,
+    readPayloadG3.result.content[0].text,
+  )
+
+  // scan/off mit G3-Env an: keine Calls, Text unveraendert.
+  for (const mode of ["scan", "off"]) {
+    process.env.PERMISSION_GUARD_RESULT_SHIELD = mode
+    process.env.PERMISSION_GUARD_G3_ENABLED = "1"
+    let modeAfter = null
+    await plugin.setup(makeG3Ctx((fn) => { modeAfter = fn }))
+    shieldCalls.length = 0
+    setShieldP(0.9)
+    const modeText = `G3${mode.toUpperCase()} normaler Satz`
+    const modePayload = {
+      tool: "execute",
+      sessionID: "ses_shield",
+      status: "completed",
+      id: `call-g3-${mode}-1`,
+      result: { content: [{ type: "text", text: modeText }] },
+    }
+    await modeAfter(modePayload)
+    check(
+      `G3: ${mode} mit G3-Env an -> keine Calls, Text unveraendert`,
+      modePayload.result.content[0].text === modeText && shieldCalls.length === 0,
+      `${shieldCalls.length} Calls`,
+    )
+  }
+
+  // mcp-report ignoriert Zusatzfelder: Shield-Summary mit und ohne
+  // g3-Felder identisch (Datensatz mit Familien, Tags+Hit oben).
+  {
+    const all = readG3Audit()
+    const withG3 = summarizeShield(all)
+    const stripped = all.map((record) => {
+      const copy = { ...record }
+      delete copy.g3Verdict
+      delete copy.g3Truncated
+      return copy
+    })
+    const withoutG3 = summarizeShield(stripped)
+    check(
+      "G3: mcp-report summarizeShield ignoriert g3-Zusatzfelder (Total/Familien gleich)",
+      JSON.stringify(withG3) === JSON.stringify(withoutG3) && withG3.total > 0,
+      `total=${withG3.total} invalid=${withG3.invalid}`,
+    )
+    const auditWith = summarizeAudit(all)
+    const auditWithoutShield = summarizeAudit(all.filter((record) => record.kind !== "shield"))
+    check(
+      "G3: summarizeAudit unveraendert durch Shield/g3-Saetze",
+      auditWith.calls === auditWithoutShield.calls &&
+        JSON.stringify(auditWith.decisions) === JSON.stringify(auditWithoutShield.decisions),
+      `${auditWith.calls} Aufrufe`,
+    )
+  }
+
+  globalThis.fetch = fetchBeforeG3
+  if (savedG3ShieldEnv === undefined) delete process.env.PERMISSION_GUARD_RESULT_SHIELD
+  else process.env.PERMISSION_GUARD_RESULT_SHIELD = savedG3ShieldEnv
+  if (savedG3EnabledEnv === undefined) delete process.env.PERMISSION_GUARD_G3_ENABLED
+  else process.env.PERMISSION_GUARD_G3_ENABLED = savedG3EnabledEnv
 }
 
 // Aufraeumen

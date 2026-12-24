@@ -9,6 +9,7 @@
   "_result_shield": "Grenz-Markierung fuer MCP-Ergebnisse: annotate = Textinhalte in [ud-<id>]...[/ud-<id>] einschliessen und Systemhinweis ergaenzen (Produktionsstandard), scan = nur im Log zaehlen, off = aus. ud = untrusted data, absichtlich klein geschrieben zur Unterscheidung von der Quantisierungsbezeichnung UD (Unsloth Dynamic).",
   "_deny_limits": "Rueckfragen-Limit: drei in Folge oder zehn in den letzten fuenfzig ergeben deny. Gezaehlt wird je Sitzung; session.execution.started setzt zurueck. Grenzen: consecutive 1-10, recent 1-50, window 10-200.",
   "_decisions": "Default aus (Vorlage ist ein sicherer Musterstand, kein Live-Betrieb). Remote-Entscheider fuer Shell ueber die OpenRouter Decisions API, fester Endpunkt /api/v1/decisions, ein Provider (openrouter). Die Modellkette kommt aus src/decider-catalog.json; decisions.profile waehlt ein Profil (shell-prod). Der Code validiert Katalog und Profil fail-closed (max. 4 Positionen, max. 2 free vor max. 2 paid, nur aktive Eintraege mit choice+noul, exakte API-Slugs ohne Alias; jeder Fehler -> ask). Effektivwert je Feld nach Datei < Env; PERMISSION_GUARD_REVIEWER_DECISIONS_PROFILE waehlt das Profil, alte Modell-Env-Variablen bleiben Legacy. Schluessel nur als Env-Name in apiKeyEnv (OPENROUTER_API_KEY). MCP bleibt lokal (off/decisions = ask); versandt wird nur redigierte Struktur (Verb, Schalternamen, Pfad-Rollen). Paid-Akzeptanzgrenze nach Antwort 0,001 USD/Call; wirksame Bremse = Key-Limit. consoleFallback (Option C, Shadow) ist default aus: fester Console-Endpunkt nur im Code, Versuch nur nach technischer Erschoepfung der Kette, Ergebnis nie allow (stets ask, nur Fehlerklasse im Rueckgabeobjekt).",
+  "_g3": "G3-Shield (24.12.2026): semantische Pruefung bereinigter Shield-Texte an lokalem SystemOne (nur Loopback, nie Decisions/OpenRouter), Frage Bench-Variante C (scale-de), Schwelle 0,286, nur im Modus annotate. Default aus; Aktivierung per g3.enabled in der versionierten Config (Redeploy durch den Nutzer) oder PERMISSION_GUARD_G3_ENABLED=1 bei gueltigem Block. Jeder ungueltige/non-loopback Block bleibt aus; der Server muss manuell laufen (kein Auto-Start).",
   "enabled": true,
   "baseUrl": "http://127.0.0.1:8080/v1",
   "model": "pplx-decider-flash-v1.3",
@@ -43,5 +44,12 @@
       "model": "jev-1.13-free",
       "apiKeyEnv": "OPENCODE_API_KEY"
     }
+  },
+  "g3": {
+    "enabled": false,
+    "baseUrl": "http://localhost:8080/v1",
+    "model": "pplx-decider-flash-v1.3",
+    "threshold": 0.286,
+    "timeoutMs": 2000
   }
 }

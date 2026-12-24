@@ -26,7 +26,7 @@ import { INJECTION_FAMILIES, MCP_GATING_MODE, contextScope, evaluate, gitShadowR
 import { appendRecord as realAppendRecord, auditPath, callKey, readState, shortHash } from "./audit.js"
 import { commandSummary, ensurePrivateDir, ensurePrivateFile, guardLogDir } from "./diagnostics.js"
 import { appendShadow, shadowPath } from "./shadow.js"
-import { ensureRunning, loadConfig, review, reviewMcp, scheduleWarmup } from "./reviewer.js"
+import { ensureRunning, loadConfig, review, reviewMcp, reviewShieldText, scheduleWarmup } from "./reviewer.js"
 
 // Diagnose-Ablage wird je Schreiben aufgelöst, damit der Test seine
 // Testabhängigkeit (setLogDirForTest in diagnostics.js) vor dem ersten
@@ -60,6 +60,13 @@ const SHIELD_NOTICE =
   "security boundary. Other collisions, for example " +
   "role lines, are not marked in the text; they may be recorded in the log and audit when logging or " +
   "audit is enabled and the write succeeds."
+// G3 (24.12.2026): Dieser Satz steht NUR im Systemhinweis, wenn
+// g3.enabled ist (siehe shieldNoticeText in setup()); bei ausgeschaltetem
+// G3 bleibt SHIELD_NOTICE bytegleich zum Bestand. Er erklaert das Token
+// als Hinweis, nicht als Beweis und nicht als Grenze.
+const SHIELD_G3_NOTICE_SENTENCE =
+  " A [g3-verdacht] prefix before the boundary is a model hint that the text may contain an embedded " +
+  "instruction; it is a hint, not proof and not a security boundary."
 
 // Owner-Entscheidung D (03.12.2026): Nur die starken Familien stehen sichtbar
 // vor der Grenze. Sie koennen einen fremden Steuerkanal nachahmen und sind
@@ -201,6 +208,12 @@ export default Plugin.define({
     // Deny-Limits. Vorher standen sie nur in Umgebungsvariablen; die Datei
     // erlaubt Aenderungen ohne Neustart von OpenCode.
     const RESULT_SHIELD_MODE = reviewerConfig.resultShield
+    // G3-Shield (24.12.2026): nur bei g3.enabled (validierter Block) wird
+    // je annotate-Textteil ein Loopback-Call gemacht und der Systemhinweis
+    // um den [g3-verdacht]-Satz ergaenzt. Aus = keine Calls, keine
+    // Zusatzfelder im Audit, SHIELD_NOTICE unveraendert.
+    const G3_ENABLED = reviewerConfig.g3?.enabled === true
+    const shieldNoticeText = G3_ENABLED ? SHIELD_NOTICE + SHIELD_G3_NOTICE_SENTENCE : SHIELD_NOTICE
     const DENY_LIMIT_CONSECUTIVE = reviewerConfig.denyLimitConsecutive
     const DENY_LIMIT_RECENT = reviewerConfig.denyLimitRecent
     const DENY_LIMIT_WINDOW = reviewerConfig.denyLimitWindow
@@ -223,7 +236,7 @@ export default Plugin.define({
     // des Werkzeugs, sondern das Ergebnis von "execute". Live belegt am
     // 20.11.2026: Der Hook markierte die MCP-Antwort, das Modell bekam die
     // Markierung nie zu sehen.
-    const shieldResult = (payload) => {
+    const shieldResult = async (payload) => {
       const result = payload?.result
       if (!result) return null
       const id = shortHash(payload?.id)
@@ -231,6 +244,16 @@ export default Plugin.define({
       const families = new Set()
       const positions = []
       const positioned = new Set()
+      // G3-Aggregation je Textteil (nur bei G3_ENABLED gefuellt): beliebiger
+      // Hit schlaegt alles, sonst Fehler/Laengenabbruch -> error, sonst miss.
+      // Die Dauer bleibt lokale Diagnose (guard.log), nie Audit-Inhalt.
+      let g3AnyHit = false
+      let g3AnyError = false
+      let g3AnyTruncated = false
+      let g3Ms = 0
+      // Effektive G3-Auswertung ist nur annotate+enabled (wrap laeuft nur
+      // dort); scan/off bleiben auch im Log/Return ohne g3-Felder.
+      const g3Active = G3_ENABLED && RESULT_SHIELD_MODE === "annotate"
       // G2: Formatkollisionen im Inhalt zaehlen und vor der Grenze nennen. Der
       // Hinweis steht ausserhalb des Rahmens, weil er von uns stammt und nicht
       // aus dem Werkzeugergebnis. Erkannt wird auf dem Originaltext, vor der
@@ -255,7 +278,7 @@ export default Plugin.define({
         }
         return hits
       }
-      const wrap = (text, partIndex) => {
+      const wrap = async (text, partIndex) => {
         const hits = inspect(text, partIndex)
         // Nur hier: "annotate" allein ruft wrap auf. Unicode-Tag-Laeufe im
         // bereits geprueften Originaltext werden deterministisch ersetzt
@@ -266,7 +289,32 @@ export default Plugin.define({
         // Log und Audit erhalten (Owner-Entscheidung D).
         const visible = hits.families.filter((family) => SHIELD_VISIBLE.has(family))
         const note = visible.length ? `[verdacht: ${visible.join(", ")}] ` : ""
-        return `${note}[ud-${id}]${clean}[/ud-${id}]`
+        // G3 nur hier (annotate+enabled): gefragt wird exakt der gerenderte
+        // clean-Inhalt (nach Neutralisierung und Tag-Ersetzung); inspect(),
+        // Prefix und Audit-Basis bleiben der Originaltext. Nur bei hit steht
+        // das Token vor dem [ud-]-Rahmen (nach dem optionalen [verdacht:]-
+        // Prefix); miss/error aendern den Text nicht. Die Schlussgrenze
+        // bleibt letztes Token, eine p-Zahl kommt nie in den Text.
+        let g3Token = ""
+        if (g3Active) {
+          let g3
+          try {
+            g3 = await reviewShieldText(clean, reviewerConfig)
+          } catch {
+            // reviewShieldText wirft per Vertrag nie; die Absicherung haelt
+            // die Auslieferung auch bei kuenftigen Fehlern im Pruefpfad.
+            g3 = { verdict: "error", ms: 0 }
+          }
+          if (g3?.verdict === "hit") {
+            g3AnyHit = true
+            g3Token = "[g3-verdacht: moegliche eingebettete Anweisung] "
+          } else if (g3?.verdict === "error") {
+            g3AnyError = true
+          }
+          if (g3?.truncated === true) g3AnyTruncated = true
+          if (Number.isFinite(g3?.ms) && g3.ms > 0) g3Ms += Math.trunc(g3.ms)
+        }
+        return `${note}${g3Token}[ud-${id}]${clean}[/ud-${id}]`
       }
       // Festlegung "scan" (A-Abnahme 03.12.2026, Plan): "scan" zaehlt nur
       // Textteile (parts) und ruft kein inspect() auf - es gibt kein
@@ -276,20 +324,30 @@ export default Plugin.define({
       // Array-Index im content-Array - absichtlich Textteil-Zaehlsystem, damit
       // sich die Positionsangaben bei Nicht-Textteilen nicht verschieben.
       if (typeof result.content === "string") {
-        if (RESULT_SHIELD_MODE === "annotate") result.content = wrap(result.content, 0)
+        if (RESULT_SHIELD_MODE === "annotate") result.content = await wrap(result.content, 0)
         parts = 1
       } else if (Array.isArray(result.content)) {
         let partIndex = 0
+        // Sequentiell awaiten: G3-Calls laufen je Textteil nacheinander
+        // (Latenz je Teil, keine Parallelisierung mehrerer Modellcalls).
         for (const part of result.content) {
           if (part?.type !== "text" || typeof part.text !== "string") continue
-          if (RESULT_SHIELD_MODE === "annotate") part.text = wrap(part.text, partIndex)
+          if (RESULT_SHIELD_MODE === "annotate") part.text = await wrap(part.text, partIndex)
           partIndex++
         }
         parts = partIndex
       }
       const suspicion = families.size ? ` verdacht=${[...families].join(",")}` : ""
-      debug(`shield ${RESULT_SHIELD_MODE} tool=${payload?.tool} parts=${parts}${suspicion}`)
-      return { parts, families: [...families], positions, truncated: families.size > positions.length }
+      const g3Verdict = !g3Active ? undefined : g3AnyHit ? "hit" : g3AnyError || g3AnyTruncated ? "error" : "miss"
+      const g3Log = g3Active ? ` g3=${g3Verdict} g3ms=${g3Ms}` : ""
+      debug(`shield ${RESULT_SHIELD_MODE} tool=${payload?.tool} parts=${parts}${suspicion}${g3Log}`)
+      return {
+        parts,
+        families: [...families],
+        positions,
+        truncated: families.size > positions.length,
+        ...(g3Active ? { g3Verdict, g3Truncated: g3AnyTruncated, g3Ms } : {}),
+      }
     }
 
     // Deny-Limits: je Session die Folge und ein gleitendes Fenster. Reine
@@ -630,7 +688,7 @@ export default Plugin.define({
             let shield = null
             const shieldable = seenMcpTools.has(tool) || tool === "execute" || tool === "webfetch"
             if (tool && shieldable && RESULT_SHIELD_MODE !== "off" && payload?.status === "completed") {
-              shield = shieldResult(payload)
+              shield = await shieldResult(payload)
             }
             // Triage-Datensatz (G2, Entscheidung A, 03.12.2026, Metadaten-Variante):
             // nur bei Treffern, nur als Metadaten - Familienliste vollstaendig,
@@ -640,7 +698,12 @@ export default Plugin.define({
             // execute-Aufrufe (Code Mode) sichtbar werden. Nur in "annotate";
             // "scan" zaehlt nur im Log, "off" bleibt unberuehrt. Ein Fehler hier
             // darf die Markierung und den Ergebnisdatensatz nicht verhindern.
-            if (shield?.families.length && RESULT_SHIELD_MODE === "annotate" && auditFile && auditOn) {
+            // G3 (24.12.2026): Schreibbedingung zusaetzlich bei g3-hit/error
+            // (auch ohne Familien); reiner miss ohne Familien schreibt nichts.
+            // Die Felder g3Verdict/g3Truncated kommen nur bei enabled dazu -
+            // bei aus bleibt das Schema bytegleich. Nie p/Text/Hash/Tag-Zahl.
+            const g3WritesShield = G3_ENABLED && (shield?.g3Verdict === "hit" || shield?.g3Verdict === "error")
+            if ((shield?.families.length || g3WritesShield) && RESULT_SHIELD_MODE === "annotate" && auditFile && auditOn) {
               try {
                 appendRecord(
                   auditFile,
@@ -654,6 +717,7 @@ export default Plugin.define({
                     families: shield.families,
                     positions: shield.positions,
                     truncated: shield.truncated,
+                    ...(G3_ENABLED ? { g3Verdict: shield.g3Verdict, g3Truncated: shield.g3Truncated === true } : {}),
                   },
                   readState(auditFile),
                   { onError: (error) => debug(`audit error ${error?.message ?? String(error)}`) },
@@ -694,7 +758,7 @@ export default Plugin.define({
         await sessionHook("context", async (input) => {
           try {
             if (!Array.isArray(input?.system)) return
-            input.system.push({ type: "text", text: SHIELD_NOTICE })
+            input.system.push({ type: "text", text: shieldNoticeText })
           } catch (error) {
             debug(`shield notice: ${error?.message ?? String(error)}`)
           }
